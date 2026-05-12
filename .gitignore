@@ -1,0 +1,24 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+*.sln.docstates
+.vs/
+
+## Build results
+[Dd]ebug/
+[Rr]elease/
+*.exe
+*.dll
+*.pdb
+
+## But keep the Release reference copy
+!bin/Release/net8.0-windows/MikuMikuLibrary.dll
+
+## Claude Code
+.claude/
+*.jsonl
+
+## Publish artifacts
+publish-latest/
