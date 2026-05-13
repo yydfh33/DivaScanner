@@ -267,7 +267,7 @@ public sealed class MainForm : Form
                 var ci = modIgnored || ignoredSet.Contains(ck);
                 if (ci && !showIgnored) continue;
 
-                var opp = Path.GetFileName(Path.GetDirectoryName(detail.OpponentModPath)) ?? detail.OpponentModPath;
+                var opp = detail.OpponentModName;
                 var kid = new TreeNode(
                     $"{(ci ? "[忽略]" : "")} ID:{detail.Id}  ⇄  {opp}");
                 kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
@@ -587,13 +587,18 @@ public sealed class MainForm : Form
 
     // ==================== Refresh (UI only) ====================
 
-    private void RefreshTreeFromMemory()
+    private async void RefreshTreeFromMemory()
     {
         if (_currentResult == null) return;
-        var inv = InventoryStore.TryLoad(_inventoryPath);
-        if (inv != null) _currentResult.Inventory.IgnoredConflicts = inv.IgnoredConflicts;
-        _conflictMap = _currentResult.BuildConflictMap();
-        PopulateConflictTree();
+
+        await Task.Run(() =>
+        {
+            var inv = InventoryStore.TryLoad(_inventoryPath);
+            if (inv != null) _currentResult!.Inventory.IgnoredConflicts = inv.IgnoredConflicts;
+            _conflictMap = _currentResult!.BuildConflictMap();
+        });
+
+        Invoke(PopulateConflictTree);
     }
 
     // ==================== Log / Progress ====================

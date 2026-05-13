@@ -73,6 +73,7 @@ public sealed class ConflictDetail
 {
     public int Id { get; set; }
     public string OpponentModPath { get; set; } = string.Empty;
+    public string OpponentModName { get; set; } = string.Empty;
     public DbIdType Type { get; set; }
 }
 
@@ -102,6 +103,7 @@ public sealed class ScanResult
                     {
                         Id = conflict.Id,
                         OpponentModPath = opponent.RelativePath,
+                        OpponentModName = opponent.ModName,
                         Type = conflict.Type
                     });
                 }
