@@ -32,7 +32,7 @@ public sealed class ScanEngine
             var rel = Path.GetRelativePath(modsRoot, file);
 
             // Extract mod name from path (first directory in the relative path)
-            var modName = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).FirstOrDefault() ?? "Unknown";
+            var modName = ExtractFirstSegment(rel);
 
             // Skip if mod is in ignored list
             if (ignoredMods != null && ignoredMods.Contains(modName, StringComparer.OrdinalIgnoreCase))
@@ -101,9 +101,7 @@ public sealed class ScanEngine
                 log($"[ERROR] {rel} {outcome.Error}");
             }
 
-            // Per-mod lifecycle: force GC to prevent LOH accumulation
-            GC.Collect(2, GCCollectionMode.Forced);
-            GC.WaitForPendingFinalizers();
+            // Scan complete for this file; let GC manage itself
         }
 
         // Preserve ignored conflicts from previous inventory
@@ -116,38 +114,18 @@ public sealed class ScanEngine
         InventoryStore.Save(inventoryPath, inventory);
         var conflicts = conflictBuilder.BuildConflicts();
 
-        // Build aggregated conflict map: Mod -> List<ConflictDetail>
-        var conflictMap = new Dictionary<string, List<ConflictDetail>>();
-        foreach (var conflict in conflicts)
-        {
-            for (int i = 0; i < conflict.Parties.Count; i++)
-            {
-                var currentParty = conflict.Parties[i];
-                var opponentParties = conflict.Parties.Where((p, index) => index != i).ToList();
-
-                foreach (var opponent in opponentParties)
-                {
-                    if (!conflictMap.ContainsKey(currentParty.ModName))
-                    {
-                        conflictMap[currentParty.ModName] = new List<ConflictDetail>();
-                    }
-
-                    conflictMap[currentParty.ModName].Add(new ConflictDetail
-                    {
-                        Id = conflict.Id,
-                        OpponentModPath = opponent.RelativePath,
-                        Type = conflict.Type
-                    });
-                }
-            }
-        }
-
         return new ScanResult
         {
             Inventory = inventory,
-            Conflicts = conflicts,
-            ConflictMap = conflictMap
+            Conflicts = conflicts
         };
+    }
+
+    private static string ExtractFirstSegment(string relativePath)
+    {
+        var span = relativePath.AsSpan();
+        var idx = span.IndexOfAny(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return idx < 0 ? relativePath : relativePath[..idx];
     }
 
     /// <summary>
@@ -164,7 +142,7 @@ public sealed class ScanEngine
 
         public void AddEntry(InventoryEntry entry)
         {
-            var modName = entry.RelativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).FirstOrDefault() ?? "Unknown";
+            var modName = string.Intern(ExtractFirstSegment(entry.RelativePath));
 
             lock (_lock)
             {

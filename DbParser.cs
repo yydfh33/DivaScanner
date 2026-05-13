@@ -391,8 +391,12 @@ public sealed class DbParser
             if (idProp is null) continue;
             var idValue = idProp.GetValue(item);
             if (idValue is null) continue;
-            if (int.TryParse(idValue.ToString(), out var id))
+            if (idValue is int id)
                 output.Add(id);
+            else if (idValue is IConvertible)
+                output.Add(Convert.ToInt32(idValue));
+            else if (int.TryParse(idValue.ToString(), out var parsedId))
+                output.Add(parsedId);
         }
     }
 

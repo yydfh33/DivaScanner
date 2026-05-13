@@ -18,8 +18,8 @@ public static class InventoryStore
 
         try
         {
-            var json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<InventoryFile>(json, s_jsonOptions);
+            using var fs = File.OpenRead(path);
+            return JsonSerializer.Deserialize<InventoryFile>(fs, s_jsonOptions);
         }
         catch
         {
@@ -30,8 +30,8 @@ public static class InventoryStore
     public static void Save(string path, InventoryFile file)
     {
         file.GeneratedAtUtc = DateTime.UtcNow;
-        var json = JsonSerializer.Serialize(file, s_jsonOptions);
-        File.WriteAllText(path, json);
+        using var fs = File.Create(path);
+        JsonSerializer.Serialize(fs, file, s_jsonOptions);
     }
 
     public static void ToggleIgnoreConflict(string path, string conflictKey, bool ignored)

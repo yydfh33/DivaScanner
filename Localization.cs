@@ -404,6 +404,22 @@ public static class L
         (_, "FixOpponent") => "修复对手",
         (_, "IgnoreConflict") => "忽略此冲突",
         (_, "Restore") => "恢复此冲突",
+        (UiLanguage.EnUs, "ExpandAll") => "Expand All",
+        (UiLanguage.EnUs, "CollapseAll") => "Collapse All",
+        (UiLanguage.JaJp, "ExpandAll") => "全て展開",
+        (UiLanguage.JaJp, "CollapseAll") => "全て折り畳む",
+        (UiLanguage.KoKr, "ExpandAll") => "전체 펼침",
+        (UiLanguage.KoKr, "CollapseAll") => "전체 접기",
+        (UiLanguage.ZhTw, "ExpandAll") => "全部展開",
+        (UiLanguage.ZhTw, "CollapseAll") => "全部摺疊",
+        (UiLanguage.FrFr, "ExpandAll") => "Tout déployer",
+        (UiLanguage.FrFr, "CollapseAll") => "Tout replier",
+        (UiLanguage.EsEs, "ExpandAll") => "Expandir todo",
+        (UiLanguage.EsEs, "CollapseAll") => "Contraer todo",
+        (UiLanguage.ItIt, "ExpandAll") => "Espandi tutto",
+        (UiLanguage.ItIt, "CollapseAll") => "Comprimi tutto",
+        (_, "ExpandAll") => "全部展开",
+        (_, "CollapseAll") => "全部折叠",
         _ => key
     };
 }

@@ -81,8 +81,34 @@ public sealed class ScanResult
     public required InventoryFile Inventory { get; init; }
     public required List<ConflictItem> Conflicts { get; init; }
 
-    // Aggregated conflict storage: Mod -> List<ConflictDetail>
-    public Dictionary<string, List<ConflictDetail>> ConflictMap { get; init; } = new();
+    /// <summary>
+    /// Build conflict map on demand: Mod -> List of conflicts where that mod is a party.
+    /// </summary>
+    public Dictionary<string, List<ConflictDetail>> BuildConflictMap()
+    {
+        var map = new Dictionary<string, List<ConflictDetail>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var conflict in Conflicts)
+        {
+            for (int i = 0; i < conflict.Parties.Count; i++)
+            {
+                var current = conflict.Parties[i];
+                for (int j = 0; j < conflict.Parties.Count; j++)
+                {
+                    if (j == i) continue;
+                    var opponent = conflict.Parties[j];
+                    if (!map.ContainsKey(current.ModName))
+                        map[current.ModName] = new List<ConflictDetail>();
+                    map[current.ModName].Add(new ConflictDetail
+                    {
+                        Id = conflict.Id,
+                        OpponentModPath = opponent.RelativePath,
+                        Type = conflict.Type
+                    });
+                }
+            }
+        }
+        return map;
+    }
 }
 
 public sealed class ModConflictEntry

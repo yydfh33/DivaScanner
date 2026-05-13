@@ -5,46 +5,65 @@ public sealed class MainForm : Form
     private const string TagMod = "Mod";
     private const string TagConflict = "Conflict";
 
-    // ============ Top area ============
-    private readonly TableLayoutPanel _topBar = new()
+    // ============ Top toolbar ============
+    private readonly FlowLayoutPanel _toolbar = new()
     {
-        Dock = DockStyle.Top, Height = 70, Padding = new Padding(4),
-        ColumnCount = 8, RowCount = 2
+        Dock = DockStyle.Top, Height = 40, Padding = new Padding(4),
+        WrapContents = false, AutoSize = false
     };
-    private readonly TextBox _modsPathTextBox = new() { ReadOnly = true };
-    private readonly Button _selectButton = new() { Text = "浏览...", Width = 80 };
-    private readonly Button _scanButton = new() { Text = "开始扫描", Width = 100 };
-    private readonly Button _reportButton = new() { Text = "生成报告", Width = 100 };
-    private readonly ComboBox _langCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 80 };
-    private readonly CheckBox _includeDisabledCheck = new() { Text = "含禁用Mod", Width = 100, Checked = true };
-    private readonly CheckBox _showIgnoredCheck = new() { Text = "显示忽略", Width = 90 };
+    private readonly TextBox _modsPathTextBox = new() { ReadOnly = true, Width = 300 };
+    private readonly Button _selectButton = new() { Text = "浏览...", AutoSize = true };
+    private readonly Button _scanButton = new() { Text = "开始扫描", AutoSize = true };
+    private readonly Button _reportButton = new() { Text = "生成报告", AutoSize = true };
+    private readonly ComboBox _langCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
+    private readonly CheckBox _includeDisabledCheck = new() { Text = "含禁用Mod", AutoSize = true, Checked = true };
+    private readonly CheckBox _showIgnoredCheck = new() { Text = "显示忽略项", AutoSize = true };
+
+    // ============ Progress area ============
+    private readonly Panel _progressPanel = new() { Dock = DockStyle.Top, Height = 30, Padding = new Padding(4) };
     private readonly ProgressBar _progressBar = new() { Dock = DockStyle.Fill, Height = 20, Style = ProgressBarStyle.Continuous };
+    private readonly Label _progressLabel = new() { Dock = DockStyle.Right, Width = 120, TextAlign = ContentAlignment.MiddleLeft };
+
+    // ============ Batch action toolbar ============
+    private readonly FlowLayoutPanel _batchToolbar = new()
+    {
+        Dock = DockStyle.Top, Height = 36, Padding = new Padding(4), WrapContents = false
+    };
+    private readonly Button _batchFixButton = new() { Text = "批量修复 (0)", AutoSize = true };
+    private readonly Button _batchIgnoreButton = new() { Text = "批量忽略 (0)", AutoSize = true };
+    private readonly Button _expandAllButton = new() { Text = "全部展开", AutoSize = true };
+    private readonly Button _collapseAllButton = new() { Text = "全部折叠", AutoSize = true };
 
     // ============ Content area ============
-    private readonly SplitContainer _logSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
-    private readonly SplitContainer _topSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
-    private readonly TreeView _modTree = new() { Dock = DockStyle.Fill, ShowNodeToolTips = true };
+    private readonly SplitContainer _mainSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
+    private readonly SplitContainer _treeSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
+    private readonly TreeView _modTree = new() { Dock = DockStyle.Fill, ShowNodeToolTips = true, CheckBoxes = true };
     private readonly Panel _detailPanel = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
     private readonly FlowLayoutPanel _detailLayout = new()
     {
         Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-        Padding = new Padding(8), AutoSize = true
+        Padding = new Padding(8), AutoSize = false
     };
     private readonly RichTextBox _logBox = new() { Dock = DockStyle.Fill, ReadOnly = true };
 
     // Detail controls
     private readonly Label _detailTitle = new() { AutoSize = true };
-    private readonly Button _fixModButton = new() { Width = 170 };
-    private readonly Button _ignoreModButton = new() { Width = 140 };
-    private readonly Button _fixSelfButton = new() { Width = 170 };
-    private readonly Button _fixOpponentButton = new() { Width = 170 };
-    private readonly Button _ignoreConflictButton = new() { Width = 140 };
-    private readonly Button _restoreButton = new() { Width = 140 };
+    private readonly Label _detailStats = new() { AutoSize = true, ForeColor = Color.Gray };
+    private readonly Button _fixModButton = new() { AutoSize = true };
+    private readonly Button _ignoreModButton = new() { AutoSize = true };
+    private readonly Button _fixSelfButton = new() { AutoSize = true };
+    private readonly Button _fixOpponentButton = new() { AutoSize = true };
+    private readonly Button _ignoreConflictButton = new() { AutoSize = true };
+    private readonly Button _restoreButton = new() { AutoSize = true };
+
+    // ============ Context menu ============
+    private readonly ContextMenuStrip _treeContextMenu = new();
 
     // ============ State ============
     private readonly ScanEngine _scanEngine = new();
     private readonly RepairEngine _repairEngine = new();
     private ScanResult? _currentResult;
+    private Dictionary<string, List<ConflictDetail>>? _conflictMap;
     private string _inventoryPath = string.Empty;
     private UiLanguage _currentLang = UiLanguage.ZhCn;
 
@@ -60,45 +79,43 @@ public sealed class MainForm : Form
         Width = 1200; Height = 800;
         MinimumSize = new Size(900, 600);
 
-        // ============ Top bar layout (2 rows × 8 cols via TableLayoutPanel) ============
-        // Row 0: [path textbox       ] [browse] [scan] [report] [lang]
-        // Row 1: [progress bar       ] [chkDisabled] [chkIgnored]
-        _topBar.ColumnStyles.Clear();
-        for (int i = 0; i < 8; i++)
-            _topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        _topBar.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-        _topBar.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+        // ============ Top toolbar ============
+        _toolbar.Controls.Add(new Label { Text = "路径:", AutoSize = true, TextAlign = ContentAlignment.MiddleCenter });
+        _toolbar.Controls.Add(_modsPathTextBox);
+        _toolbar.Controls.Add(_selectButton);
+        _toolbar.Controls.Add(_scanButton);
+        _toolbar.Controls.Add(_reportButton);
+        _toolbar.Controls.Add(new Label { Text = "语言:", AutoSize = true, TextAlign = ContentAlignment.MiddleCenter });
+        _toolbar.Controls.Add(_langCombo);
 
-        // Row 0
-        _modsPathTextBox.Dock = DockStyle.Fill;
-        _topBar.SetColumnSpan(_modsPathTextBox, 3);
-        _topBar.Controls.Add(_modsPathTextBox, 0, 0);
-        _topBar.Controls.Add(_selectButton, 3, 0);
-        _topBar.Controls.Add(_scanButton, 4, 0);
-        _topBar.Controls.Add(_reportButton, 5, 0);
-        _langCombo.Margin = new Padding(8, 0, 0, 0);
-        _topBar.Controls.Add(_langCombo, 6, 0);
+        // ============ Progress panel ============
+        _progressPanel.Controls.Add(_progressBar);
+        _progressPanel.Controls.Add(_progressLabel);
 
-        // Row 1
-        _progressBar.Margin = new Padding(0, 2, 4, 2);
-        _topBar.SetColumnSpan(_progressBar, 4);
-        _topBar.Controls.Add(_progressBar, 0, 1);
-        _includeDisabledCheck.TextAlign = ContentAlignment.MiddleLeft;
-        _showIgnoredCheck.TextAlign = ContentAlignment.MiddleLeft;
-        _topBar.Controls.Add(_includeDisabledCheck, 4, 1);
-        _topBar.Controls.Add(_showIgnoredCheck, 5, 1);
-        _topBar.SetColumnSpan(_includeDisabledCheck, 1);
-        _topBar.SetColumnSpan(_showIgnoredCheck, 1);
+        // ============ Batch toolbar ============
+        _batchToolbar.Controls.Add(new Label { Text = "批量操作:", AutoSize = true, TextAlign = ContentAlignment.MiddleCenter });
+        _batchToolbar.Controls.Add(_batchFixButton);
+        _batchToolbar.Controls.Add(_batchIgnoreButton);
+        _batchToolbar.Controls.Add(new Label { Text = "  |  ", AutoSize = true });
+        _batchToolbar.Controls.Add(_expandAllButton);
+        _batchToolbar.Controls.Add(_collapseAllButton);
+        _batchToolbar.Controls.Add(_includeDisabledCheck);
+        _batchToolbar.Controls.Add(_showIgnoredCheck);
 
         // ============ TreeView ============
         _modTree.AfterSelect += ModTree_AfterSelect;
+        _modTree.AfterCheck += ModTree_AfterCheck;
         _modTree.Font = new Font("Consolas", 10);
+        _modTree.ContextMenuStrip = _treeContextMenu;
+        BuildContextMenu();
 
         // ============ Detail panel ============
         _detailPanel.Padding = new Padding(4);
         _detailTitle.Font = new Font("Consolas", 10, FontStyle.Bold);
         _detailTitle.Margin = new Padding(0, 0, 0, 6);
+        _detailStats.Margin = new Padding(0, 0, 0, 10);
         _detailLayout.Controls.Add(_detailTitle);
+        _detailLayout.Controls.Add(_detailStats);
         _detailLayout.Controls.Add(_fixModButton);
         _detailLayout.Controls.Add(_ignoreModButton);
         _detailLayout.Controls.Add(_fixSelfButton);
@@ -108,16 +125,16 @@ public sealed class MainForm : Form
         _detailPanel.Controls.Add(_detailLayout);
 
         // ============ Splits ============
-        _topSplit.Panel1.Controls.Add(_modTree);
-        _topSplit.Panel2MinSize = 120;
-        _topSplit.Panel2.Controls.Add(_detailPanel);
-        _logSplit.Panel1.Controls.Add(_topSplit);
-        _logSplit.Panel2MinSize = 80;
-        _logSplit.Panel2.Controls.Add(_logBox);
+        _treeSplit.Panel1.Controls.Add(_modTree);
+        _treeSplit.Panel2.Controls.Add(_detailPanel);
+        _mainSplit.Panel1.Controls.Add(_treeSplit);
+        _mainSplit.Panel2.Controls.Add(_logBox);
 
         // ============ Add to form (dock order: top to fill) ============
-        Controls.Add(_logSplit);
-        Controls.Add(_topBar);
+        Controls.Add(_mainSplit);
+        Controls.Add(_batchToolbar);
+        Controls.Add(_progressPanel);
+        Controls.Add(_toolbar);
 
         // ============ Events ============
         _selectButton.Click += SelectButton_Click;
@@ -126,6 +143,10 @@ public sealed class MainForm : Form
         _langCombo.SelectedIndexChanged += LangCombo_SelectedIndexChanged;
         _includeDisabledCheck.CheckedChanged += IncludeDisabledCheck_Changed;
         _showIgnoredCheck.CheckedChanged += ShowIgnoredCheck_Changed;
+        _batchFixButton.Click += BatchFixButton_Click;
+        _batchIgnoreButton.Click += BatchIgnoreButton_Click;
+        _expandAllButton.Click += ExpandAllButton_Click;
+        _collapseAllButton.Click += CollapseAllButton_Click;
         _fixModButton.Click += FixModButton_Click;
         _ignoreModButton.Click += IgnoreModButton_Click;
         _fixSelfButton.Click += FixSelfButton_Click;
@@ -135,13 +156,18 @@ public sealed class MainForm : Form
 
         // Init detail state
         ClearDetailPanel();
+
+        // Init language combo
+        _langCombo.Items.AddRange(Enum.GetValues<UiLanguage>().Cast<object>().ToArray());
+        _langCombo.SelectedItem = _currentLang;
+        UpdateUILanguage();
     }
 
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        _logSplit.SplitterDistance = (int)(ClientSize.Height * 0.6);
-        _topSplit.SplitterDistance = (int)(_topSplit.Width * 0.65);
+        _mainSplit.SplitterDistance = (int)(_mainSplit.Height * 0.7);
+        _treeSplit.SplitterDistance = (int)(_treeSplit.Height * 0.6);
     }
 
     // ==================== Button handlers ====================
@@ -162,7 +188,8 @@ public sealed class MainForm : Form
         }
 
         _scanButton.Enabled = false;
-        _progressBar.Value = 0;
+        _progressBar.Style = ProgressBarStyle.Marquee;
+        _progressLabel.Text = "扫描中...";
         _modTree.Nodes.Clear();
         ClearDetailPanel();
         _logBox.Clear();
@@ -174,15 +201,20 @@ public sealed class MainForm : Form
                 _scanEngine.Scan(_modsPathTextBox.Text, AppendLog, UpdateProgress, null, includeDisabled));
 
             _currentResult = result;
+            _conflictMap = result.BuildConflictMap();
             _inventoryPath = Path.Combine(_modsPathTextBox.Text, "mod_inventory.json");
 
-            BeginInvoke(new Action(() => PopulateConflictTree(result)));
+            PopulateConflictTree();
+            _progressBar.Style = ProgressBarStyle.Continuous;
+            _progressBar.Value = _progressBar.Maximum;
+            _progressLabel.Text = $"扫描完成，冲突数: {result.Conflicts.Count}";
             AppendLog($"[DONE] 扫描完成，冲突数: {result.Conflicts.Count}");
         }
         catch (Exception ex)
         {
             AppendLog($"[ERROR] 扫描失败: {ex.Message}");
             MessageBox.Show(this, ex.ToString(), "扫描失败");
+            _progressLabel.Text = "扫描失败";
         }
         finally
         {
@@ -200,15 +232,18 @@ public sealed class MainForm : Form
 
     // ==================== TreeView ====================
 
-    private void PopulateConflictTree(ScanResult result)
+    private void PopulateConflictTree()
     {
+        if (_currentResult == null) return;
+
         _modTree.BeginUpdate();
         _modTree.Nodes.Clear();
 
         var showIgnored = _showIgnoredCheck.Checked;
-        var ignoredSet = result.Inventory.IgnoredConflicts;
+        var ignoredSet = _currentResult.Inventory.IgnoredConflicts;
+        var map = _conflictMap ?? new Dictionary<string, List<ConflictDetail>>();
 
-        foreach (var kvp in result.ConflictMap)
+        foreach (var kvp in map)
         {
             var modName = kvp.Key;
             var conflicts = kvp.Value;
@@ -223,6 +258,8 @@ public sealed class MainForm : Form
             var prefix = modIgnored ? "[忽略]" : "";
             var modNode = new TreeNode($"[+] {modName} {prefix}({visibleCount}/{conflicts.Count})");
             modNode.Tag = $"Mod|{modName}|{conflicts.Count}";
+            if (modIgnored) modNode.ForeColor = Color.Gray;
+            modNode.Checked = modIgnored;
 
             foreach (var detail in conflicts)
             {
@@ -235,21 +272,20 @@ public sealed class MainForm : Form
                     $"{(ci ? "[忽略]" : "")} ID:{detail.Id}  ⇄  {opp}");
                 kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
                 if (ci) kid.ForeColor = Color.Gray;
+                kid.Checked = ci;
                 modNode.Nodes.Add(kid);
             }
 
-            if (modIgnored) modNode.ForeColor = Color.Gray;
             if (modNode.Nodes.Count > 0)
             {
                 _modTree.Nodes.Add(modNode);
-                modNode.Expand();
+                // Do NOT expand by default
             }
         }
 
+        UpdateBatchButtonText();
         _modTree.EndUpdate();
     }
-
-    // ==================== Selection / Detail ====================
 
     private void ModTree_AfterSelect(object? sender, TreeViewEventArgs e)
     {
@@ -265,6 +301,40 @@ public sealed class MainForm : Form
         }
     }
 
+    private void ModTree_AfterCheck(object? sender, TreeViewEventArgs e)
+    {
+        if (e.Node is null) return;
+        var tags = ParseNodeTag(e.Node);
+
+        // Cascade: checking a mod node checks all children
+        if (tags.Length >= 2 && tags[0] == TagMod && e.Node.Nodes.Count > 0)
+        {
+            foreach (TreeNode child in e.Node.Nodes)
+                if (child.Checked != e.Node.Checked) child.Checked = e.Node.Checked;
+        }
+
+        // Cascade: checking a conflict node auto-checks same (Type, Id) across all mods
+        if (tags.Length >= 4 && tags[0] == TagConflict)
+        {
+            var type = tags[2];
+            var id = tags[3];
+            if (e.Node.Checked)
+            {
+                foreach (TreeNode modNode in _modTree.Nodes)
+                {
+                    foreach (TreeNode child in modNode.Nodes)
+                    {
+                        var ct = ParseNodeTag(child);
+                        if (ct.Length >= 4 && ct[0] == TagConflict && ct[2] == type && ct[3] == id)
+                            if (!child.Checked) child.Checked = true;
+                    }
+                }
+            }
+        }
+
+        UpdateBatchButtonText();
+    }
+
     private void ShowModDetail(string[] tags)
     {
         var mn = tags.Length > 1 ? tags[1] : "";
@@ -272,8 +342,11 @@ public sealed class MainForm : Form
         var ignored = (_currentResult?.Inventory.IgnoredConflicts ?? new()).Contains(IgnoredModKey(mn));
 
         _detailTitle.Text = $"[Mod] {mn}  ({cc})";
-        _fixModButton.Text = "修复此Mod全部冲突"; _fixModButton.Visible = true; _fixModButton.Enabled = !ignored;
-        _ignoreModButton.Text = ignored ? "取消忽略此Mod" : "忽略此Mod"; _ignoreModButton.Visible = true;
+        _detailStats.Text = $"共 {cc} 个冲突";
+        _fixModButton.Text = L.T(_currentLang, "FixThisMod") + $" ({mn})";
+        _fixModButton.Visible = true; _fixModButton.Enabled = !ignored;
+        _ignoreModButton.Text = ignored ? L.T(_currentLang, "Restore") : L.T(_currentLang, "IgnoreThisMod");
+        _ignoreModButton.Visible = true;
         _fixSelfButton.Visible = false;
         _fixOpponentButton.Visible = false;
         _ignoreConflictButton.Visible = false;
@@ -287,10 +360,13 @@ public sealed class MainForm : Form
         var opp = tags[4]; var ignored = tags[6] == "1";
 
         _detailTitle.Text = $"[冲突] {typ} #{id}";
+        _detailStats.Text = $"冲突方: {mn} ⇄ {opp}";
         _fixModButton.Visible = false;
         _ignoreModButton.Visible = false;
-        _fixSelfButton.Text = $"修复自身 ({mn})"; _fixSelfButton.Visible = true; _fixSelfButton.Enabled = !ignored;
-        _fixOpponentButton.Text = $"修复对手 ({opp})"; _fixOpponentButton.Visible = true; _fixOpponentButton.Enabled = !ignored;
+        _fixSelfButton.Text = L.T(_currentLang, "FixSelf") + $" ({mn})";
+        _fixSelfButton.Visible = true; _fixSelfButton.Enabled = !ignored;
+        _fixOpponentButton.Text = L.T(_currentLang, "FixOpponent") + $" ({opp})";
+        _fixOpponentButton.Visible = true; _fixOpponentButton.Enabled = !ignored;
         _ignoreConflictButton.Visible = !ignored;
         _restoreButton.Visible = ignored;
     }
@@ -298,6 +374,7 @@ public sealed class MainForm : Form
     private void ClearDetailPanel()
     {
         _detailTitle.Text = "← 选择节点";
+        _detailStats.Text = "";
         _fixModButton.Visible = false;
         _ignoreModButton.Visible = false;
         _fixSelfButton.Visible = false;
@@ -306,20 +383,48 @@ public sealed class MainForm : Form
         _restoreButton.Visible = false;
     }
 
+    // ==================== Context Menu ====================
+
+    private void BuildContextMenu()
+    {
+        _treeContextMenu.Items.Clear();
+        _treeContextMenu.Items.Add("修复自身", null, (_, _) => FixSelfButton_Click(this, EventArgs.Empty));
+        _treeContextMenu.Items.Add("修复对手", null, (_, _) => FixOpponentButton_Click(this, EventArgs.Empty));
+        _treeContextMenu.Items.Add(new ToolStripSeparator());
+        _treeContextMenu.Items.Add("忽略此冲突", null, (_, _) => IgnoreConflictButton_Click(this, EventArgs.Empty));
+        _treeContextMenu.Items.Add("恢复此冲突", null, (_, _) => RestoreButton_Click(this, EventArgs.Empty));
+        _treeContextMenu.Opening += (_, e) =>
+        {
+            var node = _modTree.SelectedNode;
+            if (node == null) { e.Cancel = true; return; }
+            var tags = ParseNodeTag(node);
+            bool isConflict = tags.Length > 0 && tags[0] == TagConflict;
+            bool ignored = tags.Length > 6 && tags[6] == "1";
+            _treeContextMenu.Items[0].Visible = isConflict;
+            _treeContextMenu.Items[1].Visible = isConflict;
+            _treeContextMenu.Items[3].Visible = isConflict && !ignored;
+            _treeContextMenu.Items[4].Visible = isConflict && ignored;
+        };
+    }
+
     // ==================== Actions ====================
 
-    private async void FixModButton_Click(object? sender, EventArgs e)
+    private void FixModButton_Click(object? sender, EventArgs e)
     {
         if (_modTree.SelectedNode == null || _currentResult == null) return;
         var tags = ParseNodeTag(_modTree.SelectedNode);
         if (tags[0] != TagMod) return;
         var mn = tags[1];
-        if (!_currentResult.ConflictMap.TryGetValue(mn, out var list)) return;
+        if (_conflictMap == null || !_conflictMap.TryGetValue(mn, out var list)) return;
         try
         {
-            await Task.Run(() => _repairEngine.RepairModConflicts(_modsPathTextBox.Text, mn, list, _currentResult.Inventory));
-            AppendLog($"[REPAIR] Mod '{mn}' 全部冲突已修复");
-            ScanButton_Click(null, EventArgs.Empty);
+            _progressLabel.Text = $"修复 Mod '{mn}' 中...";
+            Task.Run(() => _repairEngine.RepairModConflicts(_modsPathTextBox.Text, mn, list, _currentResult.Inventory))
+                .ContinueWith(_ =>
+                {
+                    AppendLog($"[REPAIR] Mod '{mn}' 全部冲突已修复");
+                    Invoke(() => { _progressLabel.Text = "修复完成"; ScanButton_Click(null, EventArgs.Empty); });
+                });
         }
         catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), "修复失败"); }
     }
@@ -336,8 +441,8 @@ public sealed class MainForm : Form
         RefreshTreeFromMemory();
     }
 
-    private async void FixSelfButton_Click(object? sender, EventArgs e) => await FixConflict(true);
-    private async void FixOpponentButton_Click(object? sender, EventArgs e) => await FixConflict(false);
+    private void FixSelfButton_Click(object? sender, EventArgs e) => _ = FixConflict(true);
+    private void FixOpponentButton_Click(object? sender, EventArgs e) => _ = FixConflict(false);
 
     private async Task FixConflict(bool self)
     {
@@ -383,12 +488,96 @@ public sealed class MainForm : Form
         RefreshTreeFromMemory();
     }
 
+    // ==================== Batch operations ====================
+
+    private void UpdateBatchButtonText()
+    {
+        var checkedCount = CountCheckedConflicts();
+        _batchFixButton.Text = $"批量修复 ({checkedCount})";
+        _batchIgnoreButton.Text = $"批量忽略 ({checkedCount})";
+        _batchFixButton.Enabled = checkedCount > 0;
+        _batchIgnoreButton.Enabled = checkedCount > 0;
+    }
+
+    private int CountCheckedConflicts()
+    {
+        int count = 0;
+        foreach (TreeNode modNode in _modTree.Nodes)
+            foreach (TreeNode child in modNode.Nodes)
+                if (child.Checked) count++;
+        return count;
+    }
+
+    private List<(string modName, DbIdType type, int id, string[] tags)> GetCheckedConflicts()
+    {
+        var list = new List<(string, DbIdType, int, string[])>();
+        foreach (TreeNode modNode in _modTree.Nodes)
+            foreach (TreeNode child in modNode.Nodes)
+                if (child.Checked)
+                {
+                    var t = ParseNodeTag(child);
+                    if (t.Length >= 4 && int.TryParse(t[3], out var id) && Enum.TryParse<DbIdType>(t[2], out var typ))
+                        list.Add((t[1], typ, id, t));
+                }
+        return list;
+    }
+
+    private async void BatchFixButton_Click(object? sender, EventArgs e)
+    {
+        var conflicts = GetCheckedConflicts();
+        if (conflicts.Count == 0) return;
+
+        _progressLabel.Text = $"批量修复 {conflicts.Count} 个冲突...";
+        try
+        {
+            foreach (var (modName, type, id, tags) in conflicts)
+            {
+                var conflict = _currentResult?.Conflicts.FirstOrDefault(c => c.Type == type && c.Id == id);
+                if (conflict == null) continue;
+                var tgt = conflict.Parties.FirstOrDefault(p => string.Equals(p.ModName, modName, StringComparison.OrdinalIgnoreCase));
+                if (tgt == null) continue;
+                await Task.Run(() => _repairEngine.Repair(_modsPathTextBox.Text, conflict, tgt, _currentResult!.Inventory));
+                AppendLog($"[REPAIR] {type}#{id} in {modName}");
+            }
+            ScanButton_Click(null, EventArgs.Empty);
+        }
+        catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), "批量修复失败"); }
+    }
+
+    private void BatchIgnoreButton_Click(object? sender, EventArgs e)
+    {
+        var conflicts = GetCheckedConflicts();
+        if (conflicts.Count == 0) return;
+
+        foreach (var (modName, type, id, tags) in conflicts)
+        {
+            InventoryStore.ToggleIgnoreConflict(_inventoryPath, IgnoredConflictKey(modName, type.ToString(), id), true);
+            AppendLog($"[IGNORE] {type}#{id} in {modName}");
+        }
+        RefreshTreeFromMemory();
+    }
+
+    private void ExpandAllButton_Click(object? sender, EventArgs e)
+    {
+        _modTree.BeginUpdate();
+        foreach (TreeNode node in _modTree.Nodes) node.Expand();
+        _modTree.EndUpdate();
+    }
+
+    private void CollapseAllButton_Click(object? sender, EventArgs e)
+    {
+        _modTree.BeginUpdate();
+        foreach (TreeNode node in _modTree.Nodes) node.Collapse();
+        _modTree.EndUpdate();
+    }
+
     // ==================== Checkboxes ====================
 
     private void IncludeDisabledCheck_Changed(object? sender, EventArgs e)
     {
-        if (_currentResult != null && !string.IsNullOrWhiteSpace(_modsPathTextBox.Text))
-            ScanButton_Click(null, e);
+        // Only refresh UI from memory - do NOT re-scan
+        if (_currentResult != null)
+            RefreshTreeFromMemory();
     }
 
     private void ShowIgnoredCheck_Changed(object? sender, EventArgs e)
@@ -403,23 +592,34 @@ public sealed class MainForm : Form
         if (_currentResult == null) return;
         var inv = InventoryStore.TryLoad(_inventoryPath);
         if (inv != null) _currentResult.Inventory.IgnoredConflicts = inv.IgnoredConflicts;
-        BeginInvoke(new Action(() => PopulateConflictTree(_currentResult)));
+        _conflictMap = _currentResult.BuildConflictMap();
+        PopulateConflictTree();
     }
 
     // ==================== Log / Progress ====================
 
     private void AppendLog(string msg)
     {
-        if (InvokeRequired) { BeginInvoke(() => AppendLog(msg)); return; }
+        if (InvokeRequired) { Invoke(() => AppendLog(msg)); return; }
         _logBox.AppendText($"{DateTime.Now:HH:mm:ss} {msg}{Environment.NewLine}");
         _logBox.ScrollToCaret();
     }
 
     private void UpdateProgress(int done, int total)
     {
-        if (InvokeRequired) { BeginInvoke(() => UpdateProgress(done, total)); return; }
-        _progressBar.Style = total < 0 ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous;
-        if (total > 0) { _progressBar.Maximum = Math.Max(1, total); _progressBar.Value = Math.Min(_progressBar.Maximum, done); }
+        if (InvokeRequired) { Invoke(() => UpdateProgress(done, total)); return; }
+        if (total < 0)
+        {
+            _progressBar.Style = ProgressBarStyle.Marquee;
+            _progressLabel.Text = "扫描中...";
+        }
+        else
+        {
+            _progressBar.Style = ProgressBarStyle.Continuous;
+            _progressBar.Maximum = Math.Max(1, total);
+            _progressBar.Value = Math.Min(_progressBar.Maximum, done);
+            _progressLabel.Text = $"{done}/{total}";
+        }
     }
 
     // ==================== Language ====================
@@ -438,6 +638,10 @@ public sealed class MainForm : Form
         Text = L.T(_currentLang, "AppTitle");
         _includeDisabledCheck.Text = L.T(_currentLang, "IncludeDisabledMods");
         _showIgnoredCheck.Text = L.T(_currentLang, "ShowIgnoredConflicts");
+        _batchFixButton.Text = "批量修复 (0)";
+        _batchIgnoreButton.Text = "批量忽略 (0)";
+        _expandAllButton.Text = L.T(_currentLang, "ExpandAll") ?? "全部展开";
+        _collapseAllButton.Text = L.T(_currentLang, "CollapseAll") ?? "全部折叠";
         _fixModButton.Text = L.T(_currentLang, "FixThisMod");
         _ignoreModButton.Text = L.T(_currentLang, "IgnoreThisMod");
         _fixSelfButton.Text = L.T(_currentLang, "FixSelf");
