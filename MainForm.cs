@@ -75,6 +75,8 @@ public sealed class MainForm : Form
 
     public MainForm()
     {
+        StartPosition = FormStartPosition.CenterScreen;
+        WindowState = FormWindowState.Normal;
         Text = "Project DIVA Mod 冲突扫描器";
         Width = 1200; Height = 800;
         MinimumSize = new Size(900, 600);
@@ -153,6 +155,8 @@ public sealed class MainForm : Form
         _fixOpponentButton.Click += FixOpponentButton_Click;
         _ignoreConflictButton.Click += IgnoreConflictButton_Click;
         _restoreButton.Click += RestoreButton_Click;
+
+        // No global handlers - keep constructor minimal
 
         // Init detail state
         ClearDetailPanel();
@@ -234,92 +238,114 @@ public sealed class MainForm : Form
 
     private void PopulateConflictTree()
     {
-        if (_currentResult == null) return;
-
-        _modTree.BeginUpdate();
-        _modTree.Nodes.Clear();
-
-        var showIgnored = _showIgnoredCheck.Checked;
-        var ignoredSet = _currentResult.Inventory.IgnoredConflicts;
-        var map = _conflictMap ?? new Dictionary<string, List<ConflictDetail>>();
-
-        foreach (var kvp in map)
+        try
         {
-            var modName = kvp.Key;
-            var conflicts = kvp.Value;
-            var modIgnored = ignoredSet.Contains(IgnoredModKey(modName));
+            if (_currentResult == null) return;
 
-            var visibleCount = conflicts.Count(c =>
-                !modIgnored && !ignoredSet.Contains(IgnoredConflictKey(modName, c.Type.ToString(), c.Id)));
-
-            if (modIgnored && !showIgnored) continue;
-            if (conflicts.Count == 0) continue;
-
-            var prefix = modIgnored ? "[忽略]" : "";
-            var modNode = new TreeNode($"[+] {modName} {prefix}({visibleCount}/{conflicts.Count})");
-            modNode.Tag = $"Mod|{modName}|{conflicts.Count}";
-            if (modIgnored) modNode.ForeColor = Color.Gray;
-            modNode.Checked = modIgnored;
-
-            foreach (var detail in conflicts)
+            _modTree.BeginUpdate();
+            try
             {
-                var ck = IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id);
-                var ci = modIgnored || ignoredSet.Contains(ck);
-                if (ci && !showIgnored) continue;
+                _modTree.Nodes.Clear();
 
-                var opp = detail.OpponentModName;
-                var kid = new TreeNode(
-                    $"{(ci ? "[忽略]" : "")} ID:{detail.Id}  ⇄  {opp}");
-                kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
-                if (ci) kid.ForeColor = Color.Gray;
-                kid.Checked = ci;
-                modNode.Nodes.Add(kid);
+                var showIgnored = _showIgnoredCheck.Checked;
+                var ignoredSet = _currentResult.Inventory.IgnoredConflicts;
+                var map = _conflictMap ?? new Dictionary<string, List<ConflictDetail>>();
+
+                foreach (var kvp in map)
+                {
+                    var modName = kvp.Key;
+                    var conflicts = kvp.Value;
+                    var modIgnored = ignoredSet.Contains(IgnoredModKey(modName));
+
+                    var visibleCount = conflicts.Count(c =>
+                        !modIgnored && !ignoredSet.Contains(IgnoredConflictKey(modName, c.Type.ToString(), c.Id)));
+
+                    if (modIgnored && !showIgnored) continue;
+                    if (conflicts.Count == 0) continue;
+
+                    var prefix = modIgnored ? "[忽略]" : "";
+                    var modNode = new TreeNode($"[+] {modName} {prefix}({visibleCount}/{conflicts.Count})");
+                    modNode.Tag = $"Mod|{modName}|{conflicts.Count}";
+                    if (modIgnored) modNode.ForeColor = Color.Gray;
+                    modNode.Checked = modIgnored;
+
+                    foreach (var detail in conflicts)
+                    {
+                        var ck = IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id);
+                        var ci = modIgnored || ignoredSet.Contains(ck);
+                        if (ci && !showIgnored) continue;
+
+                        var opp = detail.OpponentModName;
+                        var kid = new TreeNode(
+                            $"{(ci ? "[忽略]" : "")} ID:{detail.Id}  ⇄  {opp}");
+                        kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
+                        if (ci) kid.ForeColor = Color.Gray;
+                        kid.Checked = ci;
+                        modNode.Nodes.Add(kid);
+                    }
+
+                    if (modNode.Nodes.Count > 0)
+                    {
+                        _modTree.Nodes.Add(modNode);
+                    }
+                }
+
+                UpdateBatchButtonText();
             }
-
-            if (modNode.Nodes.Count > 0)
+            finally
             {
-                _modTree.Nodes.Add(modNode);
-                // Do NOT expand by default
+                _modTree.EndUpdate();
             }
         }
-
-        UpdateBatchButtonText();
-        _modTree.EndUpdate();
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] PopulateConflictTree: {ex.Message}");
+            MessageBox.Show(this, ex.ToString(), "Error in PopulateConflictTree");
+        }
     }
 
     private void ModTree_AfterSelect(object? sender, TreeViewEventArgs e)
     {
-        if (e.Node is null) { ClearDetailPanel(); return; }
-        var tags = ParseNodeTag(e.Node);
-        if (tags.Length < 2) { ClearDetailPanel(); return; }
-
-        switch (tags[0])
+        try
         {
-            case TagMod: ShowModDetail(tags); break;
-            case TagConflict: ShowConflictDetail(tags); break;
-            default: ClearDetailPanel(); break;
+            if (e.Node is null) { ClearDetailPanel(); return; }
+            var tags = ParseNodeTag(e.Node);
+            if (tags.Length < 2) { ClearDetailPanel(); return; }
+
+            switch (tags[0])
+            {
+                case TagMod: ShowModDetail(tags); break;
+                case TagConflict: ShowConflictDetail(tags); break;
+                default: ClearDetailPanel(); break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] AfterSelect: {ex.Message}");
+            ClearDetailPanel();
         }
     }
 
     private void ModTree_AfterCheck(object? sender, TreeViewEventArgs e)
     {
-        if (e.Node is null) return;
-        var tags = ParseNodeTag(e.Node);
-
-        // Cascade: checking a mod node checks all children
-        if (tags.Length >= 2 && tags[0] == TagMod && e.Node.Nodes.Count > 0)
+        try
         {
-            foreach (TreeNode child in e.Node.Nodes)
-                if (child.Checked != e.Node.Checked) child.Checked = e.Node.Checked;
-        }
+            if (e.Node is null) return;
+            var tags = ParseNodeTag(e.Node);
+            if (tags.Length < 2) return;
 
-        // Cascade: checking a conflict node auto-checks same (Type, Id) across all mods
-        if (tags.Length >= 4 && tags[0] == TagConflict)
-        {
-            var type = tags[2];
-            var id = tags[3];
-            if (e.Node.Checked)
+            // Cascade: checking a mod node checks all children
+            if (tags[0] == TagMod && e.Node.Nodes.Count > 0)
             {
+                foreach (TreeNode child in e.Node.Nodes)
+                    if (child.Checked != e.Node.Checked) child.Checked = e.Node.Checked;
+            }
+
+            // Cascade: checking a conflict node auto-checks same (Type, Id) across all mods
+            if (tags[0] == TagConflict && tags.Length >= 4 && e.Node.Checked)
+            {
+                var type = tags[2];
+                var id = tags[3];
                 foreach (TreeNode modNode in _modTree.Nodes)
                 {
                     foreach (TreeNode child in modNode.Nodes)
@@ -330,45 +356,65 @@ public sealed class MainForm : Form
                     }
                 }
             }
-        }
 
-        UpdateBatchButtonText();
+            UpdateBatchButtonText();
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] AfterCheck: {ex.Message}");
+        }
     }
 
     private void ShowModDetail(string[] tags)
     {
-        var mn = tags.Length > 1 ? tags[1] : "";
-        var cc = tags.Length > 2 ? tags[2] : "0";
-        var ignored = (_currentResult?.Inventory.IgnoredConflicts ?? new()).Contains(IgnoredModKey(mn));
+        try
+        {
+            var mn = tags.Length > 1 ? tags[1] : "";
+            var cc = tags.Length > 2 ? tags[2] : "0";
+            var ignored = (_currentResult?.Inventory.IgnoredConflicts ?? new()).Contains(IgnoredModKey(mn));
 
-        _detailTitle.Text = $"[Mod] {mn}  ({cc})";
-        _detailStats.Text = $"共 {cc} 个冲突";
-        _fixModButton.Text = L.T(_currentLang, "FixThisMod") + $" ({mn})";
-        _fixModButton.Visible = true; _fixModButton.Enabled = !ignored;
-        _ignoreModButton.Text = ignored ? L.T(_currentLang, "Restore") : L.T(_currentLang, "IgnoreThisMod");
-        _ignoreModButton.Visible = true;
-        _fixSelfButton.Visible = false;
-        _fixOpponentButton.Visible = false;
-        _ignoreConflictButton.Visible = false;
-        _restoreButton.Visible = false;
+            _detailTitle.Text = $"[Mod] {mn}  ({cc})";
+            _detailStats.Text = $"共 {cc} 个冲突";
+            _fixModButton.Text = L.T(_currentLang, "FixThisMod") + $" ({mn})";
+            _fixModButton.Visible = true; _fixModButton.Enabled = !ignored;
+            _ignoreModButton.Text = ignored ? L.T(_currentLang, "Restore") : L.T(_currentLang, "IgnoreThisMod");
+            _ignoreModButton.Visible = true;
+            _fixSelfButton.Visible = false;
+            _fixOpponentButton.Visible = false;
+            _ignoreConflictButton.Visible = false;
+            _restoreButton.Visible = false;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] ShowModDetail: {ex.Message}");
+            ClearDetailPanel();
+        }
     }
 
     private void ShowConflictDetail(string[] tags)
     {
-        if (tags.Length < 7) { ClearDetailPanel(); return; }
-        var mn = tags[1]; var typ = tags[2]; var id = tags[3];
-        var opp = tags[4]; var ignored = tags[6] == "1";
+        try
+        {
+            if (tags.Length < 7) { ClearDetailPanel(); return; }
+            var mn = tags[1]; var typ = tags[2]; var id = tags[3];
+            var opp = tags[4]; var ignored = tags[6] == "1";
 
-        _detailTitle.Text = $"[冲突] {typ} #{id}";
-        _detailStats.Text = $"冲突方: {mn} ⇄ {opp}";
-        _fixModButton.Visible = false;
-        _ignoreModButton.Visible = false;
-        _fixSelfButton.Text = L.T(_currentLang, "FixSelf") + $" ({mn})";
-        _fixSelfButton.Visible = true; _fixSelfButton.Enabled = !ignored;
-        _fixOpponentButton.Text = L.T(_currentLang, "FixOpponent") + $" ({opp})";
-        _fixOpponentButton.Visible = true; _fixOpponentButton.Enabled = !ignored;
-        _ignoreConflictButton.Visible = !ignored;
-        _restoreButton.Visible = ignored;
+            _detailTitle.Text = $"[冲突] {typ} #{id}";
+            _detailStats.Text = $"冲突方: {mn} ⇄ {opp}";
+            _fixModButton.Visible = false;
+            _ignoreModButton.Visible = false;
+            _fixSelfButton.Text = L.T(_currentLang, "FixSelf") + $" ({mn})";
+            _fixSelfButton.Visible = true; _fixSelfButton.Enabled = !ignored;
+            _fixOpponentButton.Text = L.T(_currentLang, "FixOpponent") + $" ({opp})";
+            _fixOpponentButton.Visible = true; _fixOpponentButton.Enabled = !ignored;
+            _ignoreConflictButton.Visible = !ignored;
+            _restoreButton.Visible = ignored;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] ShowConflictDetail: {ex.Message}");
+            ClearDetailPanel();
+        }
     }
 
     private void ClearDetailPanel()
@@ -587,18 +633,31 @@ public sealed class MainForm : Form
 
     // ==================== Refresh (UI only) ====================
 
+    private bool _isRefreshing;
     private async void RefreshTreeFromMemory()
     {
-        if (_currentResult == null) return;
+        if (_currentResult == null || _isRefreshing) return;
+        _isRefreshing = true;
 
-        await Task.Run(() =>
+        try
         {
-            var inv = InventoryStore.TryLoad(_inventoryPath);
-            if (inv != null) _currentResult!.Inventory.IgnoredConflicts = inv.IgnoredConflicts;
-            _conflictMap = _currentResult!.BuildConflictMap();
-        });
+            await Task.Run(() =>
+            {
+                var inv = InventoryStore.TryLoad(_inventoryPath);
+                if (inv != null) _currentResult!.Inventory.IgnoredConflicts = inv.IgnoredConflicts;
+                _conflictMap = _currentResult!.BuildConflictMap();
+            });
 
-        Invoke(PopulateConflictTree);
+            Invoke(new MethodInvoker(PopulateConflictTree));
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] RefreshTreeFromMemory: {ex.Message}");
+        }
+        finally
+        {
+            _isRefreshing = false;
+        }
     }
 
     // ==================== Log / Progress ====================
