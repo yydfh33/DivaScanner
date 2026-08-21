@@ -7,7 +7,9 @@ public enum DbKind
     Unknown,
     ObjectDatabase,
     TextureDatabase,
-    SpriteDatabase
+    SpriteDatabase,
+    StageDatabase,
+    AetDatabase
 }
 
 public enum DbIdType
@@ -15,7 +17,9 @@ public enum DbIdType
     ObjectSet,
     Object,
     Texture,
-    Sprite
+    Sprite,
+    Stage,
+    Aet
 }
 
 public sealed class InventoryFile
@@ -45,6 +49,8 @@ public sealed class DbIdSets
     public List<int> ObjectIds { get; set; } = new();
     public List<int> TextureIds { get; set; } = new();
     public List<int> SpriteIds { get; set; } = new();
+    public List<int> StageIds { get; set; } = new();
+    public List<int> AetIds { get; set; } = new();
 }
 
 public sealed class IdUsage
@@ -72,8 +78,13 @@ public sealed class ConflictItem
 public sealed class ConflictDetail
 {
     public int Id { get; set; }
-    public string OpponentModPath { get; set; } = string.Empty;
-    public string OpponentModName { get; set; } = string.Empty;
+    public string SelfRelativePath { get; set; } = string.Empty;
+    /// <summary>Every other party claiming this ID.</summary>
+    public List<ConflictParty> Opponents { get; set; } = new();
+
+    /// <summary>First opponent's name, for the common single-opponent display.</summary>
+    public string OpponentModName => Opponents.Count > 0 ? Opponents[0].ModName : string.Empty;
+    public string OpponentModPath => Opponents.Count > 0 ? Opponents[0].RelativePath : string.Empty;
     public DbIdType Type { get; set; }
 }
 
@@ -90,23 +101,30 @@ public sealed class ScanResult
         var map = new Dictionary<string, List<ConflictDetail>>(StringComparer.OrdinalIgnoreCase);
         foreach (var conflict in Conflicts)
         {
+            // One entry per party, not per pair: a conflict between P mods used to
+            // produce P*(P-1) rows, which explodes once a popular ID is involved.
+            // Each party keeps the list of who else claims the ID instead.
             for (int i = 0; i < conflict.Parties.Count; i++)
             {
                 var current = conflict.Parties[i];
+
+                var opponents = new List<ConflictParty>(conflict.Parties.Count - 1);
                 for (int j = 0; j < conflict.Parties.Count; j++)
+                    if (j != i) opponents.Add(conflict.Parties[j]);
+
+                if (!map.TryGetValue(current.ModName, out var list))
                 {
-                    if (j == i) continue;
-                    var opponent = conflict.Parties[j];
-                    if (!map.ContainsKey(current.ModName))
-                        map[current.ModName] = new List<ConflictDetail>();
-                    map[current.ModName].Add(new ConflictDetail
-                    {
-                        Id = conflict.Id,
-                        OpponentModPath = opponent.RelativePath,
-                        OpponentModName = opponent.ModName,
-                        Type = conflict.Type
-                    });
+                    list = new List<ConflictDetail>();
+                    map[current.ModName] = list;
                 }
+
+                list.Add(new ConflictDetail
+                {
+                    Id = conflict.Id,
+                    SelfRelativePath = current.RelativePath,
+                    Type = conflict.Type,
+                    Opponents = opponents
+                });
             }
         }
         return map;
