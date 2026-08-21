@@ -69,6 +69,19 @@ public sealed class DbParser
     }
 
     /// <summary>
+    /// Parse from an already-open stream, e.g. an entry inside a CPK archive.
+    /// </summary>
+    public DbParseOutcome Parse(Stream stream, string displayName)
+    {
+        var result = TryParseStreaming(stream);
+        if (result != null)
+            return result;
+
+        stream.Position = 0;
+        return ParseMmlFallback(stream, displayName);
+    }
+
+    /// <summary>
     /// Custom BinaryReader-based parser. Reads the _db.bin header,
     /// finds database sections, and extracts only Id fields.
     /// Returns null if the format is not recognized (triggers MML fallback).
@@ -258,7 +271,9 @@ public sealed class DbParser
         {
             (Kind: DbKind.ObjectDatabase, TypeName: "ObjectDatabase"),
             (Kind: DbKind.TextureDatabase, TypeName: "TextureDatabase"),
-            (Kind: DbKind.SpriteDatabase, TypeName: "SpriteDatabase")
+            (Kind: DbKind.SpriteDatabase, TypeName: "SpriteDatabase"),
+            (Kind: DbKind.StageDatabase, TypeName: "StageDatabase"),
+            (Kind: DbKind.AetDatabase, TypeName: "AetDatabase")
         };
 
         var errors = new List<string>();
@@ -345,6 +360,8 @@ public sealed class DbParser
         DbIdType.Object => DbKind.ObjectDatabase,
         DbIdType.Texture => DbKind.TextureDatabase,
         DbIdType.Sprite => DbKind.SpriteDatabase,
+        DbIdType.Stage => DbKind.StageDatabase,
+        DbIdType.Aet => DbKind.AetDatabase,
         _ => DbKind.Unknown
     };
 
@@ -360,7 +377,17 @@ public sealed class DbParser
                 FillIds(dbObject, new[] { "Textures", "TextureInfos" }, idSets.TextureIds);
                 break;
             case DbKind.SpriteDatabase:
-                FillIds(dbObject, new[] { "Sprites", "SpriteInfos" }, idSets.SpriteIds);
+                // MML exposes the sets as "SpriteSets"; each set in turn holds the
+                // individual sprite and texture entries mods actually clash over.
+                FillIds(dbObject, new[] { "SpriteSets", "SpriteSetInfos" }, idSets.SpriteIds);
+                FillNestedIds(dbObject, new[] { "SpriteSets", "SpriteSetInfos" },
+                    new[] { "Sprites", "Textures" }, idSets.SpriteIds);
+                break;
+            case DbKind.StageDatabase:
+                FillIds(dbObject, new[] { "Stages", "StageInfos" }, idSets.StageIds);
+                break;
+            case DbKind.AetDatabase:
+                FillIds(dbObject, new[] { "AetSets", "AetSetInfos" }, idSets.AetIds);
                 break;
         }
     }
@@ -372,9 +399,30 @@ public sealed class DbParser
             DbIdType.ObjectSet => ReplaceIdsInCollection(dbObject, new[] { "ObjectSets", "ObjectSetInfos" }, oldId, newId),
             DbIdType.Object => ReplaceIdsInCollection(dbObject, new[] { "Objects", "ObjectInfos" }, oldId, newId),
             DbIdType.Texture => ReplaceIdsInCollection(dbObject, new[] { "Textures", "TextureInfos" }, oldId, newId),
-            DbIdType.Sprite => ReplaceIdsInCollection(dbObject, new[] { "Sprites", "SpriteInfos" }, oldId, newId),
+            DbIdType.Sprite => ReplaceIdsInCollection(dbObject, new[] { "SpriteSets", "SpriteSetInfos" }, oldId, newId),
+            DbIdType.Stage => ReplaceIdsInCollection(dbObject, new[] { "Stages", "StageInfos" }, oldId, newId),
+            DbIdType.Aet => ReplaceIdsInCollection(dbObject, new[] { "AetSets", "AetSetInfos" }, oldId, newId),
             _ => 0
         };
+    }
+
+    /// <summary>
+    /// Collect IDs from collections nested one level inside another collection,
+    /// e.g. the sprites and textures held by each sprite set.
+    /// </summary>
+    private static void FillNestedIds(object dbObject, IEnumerable<string> outerNames,
+        IEnumerable<string> innerNames, List<int> output)
+    {
+        var outerProp = outerNames.Select(name => dbObject.GetType().GetProperty(name)).FirstOrDefault(p => p is not null);
+        if (outerProp is null) return;
+        if (outerProp.GetValue(dbObject) is not System.Collections.IEnumerable outerItems) return;
+
+        foreach (var outerItem in outerItems)
+        {
+            if (outerItem is null) continue;
+            foreach (var innerName in innerNames)
+                FillIds(outerItem, new[] { innerName }, output);
+        }
     }
 
     private static void FillIds(object dbObject, IEnumerable<string> collectionNames, List<int> output)

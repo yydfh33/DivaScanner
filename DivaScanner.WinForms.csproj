@@ -5,6 +5,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Version>0.1.0-beta</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -12,5 +13,7 @@
       <HintPath>lib\MikuMikuLibrary.dll</HintPath>
       <Private>true</Private>
     </Reference>
+    <!-- CpkArchive asks for legacy code pages, which .NET Core does not carry by default -->
+    <PackageReference Include="System.Text.Encoding.CodePages" Version="8.0.0" />
   </ItemGroup>
 </Project>

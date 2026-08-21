@@ -6,6 +6,29 @@ public sealed class ScanEngine
 {
     private readonly DbParser _parser = new();
 
+    /// <summary>
+    /// Name used for the base game as a conflict party. Not a real mod folder,
+    /// so it can never be picked as a repair target.
+    /// </summary>
+    public const string BaseGameName = "<Base Game>";
+
+    /// <summary>
+    /// Locate the game directory by walking up from the mods directory
+    /// (mods usually sits at &lt;game&gt;/mods). Look for diva_main.cpk file.
+    /// Returns null when not found.
+    /// </summary>
+    public static string? TryFindGameDirectory(string modsRoot)
+    {
+        var dir = new DirectoryInfo(modsRoot);
+        for (int depth = 0; dir != null && depth < 4; depth++, dir = dir.Parent)
+        {
+            var cpkPath = Path.Combine(dir.FullName, "diva_main.cpk");
+            if (File.Exists(cpkPath))
+                return dir.FullName;
+        }
+        return null;
+    }
+
     public ScanResult Scan(string modsRoot, Action<string> log, Action<int, int> progress,
         HashSet<string>? ignoredMods = null, bool includeDisabled = true)
     {
@@ -18,8 +41,12 @@ public sealed class ScanEngine
         // Load previously ignored conflicts
         var ignoredConflicts = oldInventory?.IgnoredConflicts ?? new HashSet<string>();
 
-        // Get files without loading all into memory at once
-        var files = Directory.EnumerateFiles(modsRoot, "*_db.bin", SearchOption.AllDirectories);
+        // Materialize the paths up front so progress can report a real total.
+        // Only path strings are held here; the parsed data is still processed one file at a time.
+        var dbFiles = Directory.GetFiles(modsRoot, "*_db.bin", SearchOption.AllDirectories);
+        var stageFiles = Directory.GetFiles(modsRoot, "*stage_data.bin", SearchOption.AllDirectories);
+        var files = dbFiles.Concat(stageFiles).Distinct().ToArray();
+        var totalFiles = files.Length;
 
         // Process files in batches to control memory usage
         var entries = new List<InventoryEntry>();
@@ -42,7 +69,7 @@ public sealed class ScanEngine
             }
 
             processedCount++;
-            progress(processedCount, -1); // -1 indicates unknown total
+            progress(processedCount, totalFiles);
 
             if (oldMap.TryGetValue(rel, out var old) &&
                 old.LastWriteTimeUtcTicks == fi.LastWriteTimeUtc.Ticks &&
@@ -104,6 +131,19 @@ public sealed class ScanEngine
             // Scan complete for this file; let GC manage itself
         }
 
+        // Fold in the base game's IDs so mods clashing with vanilla data show up too.
+        // These are recorded as a conflict party but never added to the inventory,
+        // which keeps them out of free-ID allocation and out of repair targets.
+        var gameDir = TryFindGameDirectory(modsRoot);
+        if (gameDir != null)
+        {
+            AddBaseGameIds(gameDir, conflictBuilder, log);
+        }
+        else
+        {
+            log("[BASE] 未找到游戏本体目录，跳过本体 ID 检测");
+        }
+
         // Preserve ignored conflicts from previous inventory
         var inventory = new InventoryFile
         {
@@ -119,6 +159,208 @@ public sealed class ScanEngine
             Inventory = inventory,
             Conflicts = conflicts
         };
+    }
+
+    /// <summary>
+    /// Parse the base game's databases from CPK archives and register their IDs under BaseGameName.
+    /// </summary>
+    private void AddBaseGameIds(string gameDir, OptimizedConflictBuilder conflictBuilder, Action<string> log)
+    {
+        var cpkFiles = Directory.GetFiles(gameDir, "*.cpk", SearchOption.TopDirectoryOnly);
+        if (cpkFiles.Length == 0)
+        {
+            log("[BASE] 未找到 CPK 文件");
+            return;
+        }
+
+        foreach (var cpkPath in cpkFiles)
+        {
+            object? archive = null;
+            try
+            {
+                log($"[BASE] 扫描游戏本体: {cpkPath}");
+                archive = OpenCpkArchive(cpkPath);
+                if (archive == null)
+                {
+                    log($"[BASE] 无法打开 CPK: {Path.GetFileName(cpkPath)}");
+                    continue;
+                }
+
+                var fileNames = GetCpkFileNames(archive);
+                var targetFiles = new[] { "obj_db.bin", "mdata_obj_db.bin", "tex_db.bin", "mdata_tex_db.bin",
+                    "spr_db.bin", "mdata_spr_db.bin", "aet_db.bin", "mdata_aet_db.bin",
+                    "stage_data.bin", "mdata_stage_data.bin", "bone_data.bin", "mdata_bone_data.bin" };
+
+                int parsedCount = 0;
+                foreach (var internalPath in fileNames)
+                {
+                    var fileName = Path.GetFileName(internalPath);
+                    if (!targetFiles.Contains(fileName, StringComparer.OrdinalIgnoreCase))
+                        continue;
+
+                    // Skip language-specific packs and lang2 paths
+                    if (ShouldSkipPath(internalPath))
+                        continue;
+
+                    try
+                    {
+                        var entryStream = OpenCpkEntry(archive, internalPath);
+                        if (entryStream == null)
+                            continue;
+
+                        try
+                        {
+                            var outcome = _parser.Parse(entryStream, internalPath);
+                            if (outcome.Error == null && outcome.Kind != DbKind.Unknown)
+                            {
+                                conflictBuilder.AddBaseGameEntry(outcome.IdSets, internalPath);
+                                log($"[BASE] 成功解析: {internalPath}");
+                                parsedCount++;
+                            }
+                            else if (outcome.Error != null)
+                            {
+                                log($"[BASE] 跳过: {internalPath} - {outcome.Error}");
+                            }
+                        }
+                        finally
+                        {
+                            entryStream.Dispose();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        log($"[BASE] 条目错误: {internalPath} - {ex.Message}");
+                    }
+                }
+
+                log($"[BASE] CPK {Path.GetFileName(cpkPath)} 共解析 {parsedCount} 个文件");
+            }
+            catch (Exception ex)
+            {
+                log($"[BASE] CPK 错误: {Path.GetFileName(cpkPath)} - {ex.Message}");
+            }
+            finally
+            {
+                if (archive is IDisposable disposable)
+                    disposable.Dispose();
+            }
+        }
+    }
+
+    private bool ShouldSkipPath(string internalPath)
+    {
+        // Skip lang2 paths
+        if (internalPath.Contains("lang2/", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // Get first directory segment
+        var parts = internalPath.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0)
+            return true;
+
+        var firstDir = parts[0];
+
+        // Skip language-specific packs: rom_steam_*, rom_switch_*
+        if (firstDir.StartsWith("rom_steam_", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (firstDir.StartsWith("rom_switch_", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return false;
+    }
+
+    private object? OpenCpkArchive(string cpkPath)
+    {
+        try
+        {
+            var mmlAssembly = System.Reflection.Assembly.Load("MikuMikuLibrary");
+            var binaryFileType = mmlAssembly.GetTypes().FirstOrDefault(t => t.Name == "BinaryFile");
+            if (binaryFileType == null)
+                return null;
+
+            var loadMethod = binaryFileType.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                .FirstOrDefault(m =>
+                {
+                    if (m.Name != "Load" || !m.IsGenericMethodDefinition) return false;
+                    var p = m.GetParameters();
+                    return p.Length == 1 && p[0].ParameterType == typeof(string);
+                });
+
+            if (loadMethod == null)
+                return null;
+
+            var cpkType = mmlAssembly.GetTypes().FirstOrDefault(t => t.Name == "CpkArchive");
+            if (cpkType == null)
+                return null;
+
+            return loadMethod.MakeGenericMethod(cpkType).Invoke(null, new object[] { cpkPath });
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private List<string> GetCpkFileNames(object? archive)
+    {
+        var result = new List<string>();
+        if (archive == null)
+            return result;
+
+        try
+        {
+            var fileNamesProperty = archive.GetType().GetProperty("FileNames");
+            if (fileNamesProperty?.GetValue(archive) is System.Collections.IEnumerable fileNames)
+            {
+                foreach (var name in fileNames)
+                {
+                    if (name is string str)
+                        result.Add(str);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return result;
+    }
+
+    private Stream? OpenCpkEntry(object? archive, string entryName)
+    {
+        if (archive == null)
+            return null;
+
+        try
+        {
+            var archiveType = archive.GetType();
+            var entryStreamModeType = archiveType.Assembly.GetTypes()
+                .FirstOrDefault(t => t.Name == "EntryStreamMode");
+            if (entryStreamModeType == null)
+                return null;
+
+            var openMethod = archiveType.GetMethod("Open",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance,
+                null,
+                new[] { typeof(string), entryStreamModeType },
+                null);
+
+            if (openMethod == null)
+                return null;
+
+            var memoryStreamField = entryStreamModeType.GetField("MemoryStream",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            if (memoryStreamField == null)
+                return null;
+
+            var streamModeValue = memoryStreamField.GetValue(null);
+            var result = openMethod.Invoke(archive, new[] { entryName, streamModeValue });
+            return result as Stream;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static string ExtractFirstSegment(string relativePath)
@@ -150,6 +392,24 @@ public sealed class ScanEngine
                 AddUsages(DbIdType.Object, entry.Ids.ObjectIds, modName, entry.RelativePath);
                 AddUsages(DbIdType.Texture, entry.Ids.TextureIds, modName, entry.RelativePath);
                 AddUsages(DbIdType.Sprite, entry.Ids.SpriteIds, modName, entry.RelativePath);
+                AddUsages(DbIdType.Stage, entry.Ids.StageIds, modName, entry.RelativePath);
+                AddUsages(DbIdType.Aet, entry.Ids.AetIds, modName, entry.RelativePath);
+            }
+        }
+
+        /// <summary>
+        /// Register the base game's IDs as a conflict party under BaseGameName.
+        /// </summary>
+        public void AddBaseGameEntry(DbIdSets ids, string relativePath)
+        {
+            lock (_lock)
+            {
+                AddUsages(DbIdType.ObjectSet, ids.ObjectSetIds, BaseGameName, relativePath);
+                AddUsages(DbIdType.Object, ids.ObjectIds, BaseGameName, relativePath);
+                AddUsages(DbIdType.Texture, ids.TextureIds, BaseGameName, relativePath);
+                AddUsages(DbIdType.Sprite, ids.SpriteIds, BaseGameName, relativePath);
+                AddUsages(DbIdType.Stage, ids.StageIds, BaseGameName, relativePath);
+                AddUsages(DbIdType.Aet, ids.AetIds, BaseGameName, relativePath);
             }
         }
 
