@@ -10,12 +10,19 @@ public sealed class MainForm : Form
     private const string TagMod = "Mod";
     private const string TagConflict = "Conflict";
     private const string TagConflictGroup = "ConflictGroup";
+    private const string TagPlaceholder = "Placeholder";
 
     private const int StateUnchecked = 0;
     private const int StateChecked = 1;
     private const int StateMixed = 2;
 
     private static bool IsChecked(TreeNode node) => node.StateImageIndex == StateChecked;
+
+    /// <summary>
+    /// Selection state lives here rather than on TreeNode.StateImageIndex, which would
+    /// vanish when a branch is collapsed under lazy loading. Keys are (ModName, Type, Id).
+    /// </summary>
+    private readonly HashSet<(string ModName, DbIdType Type, int Id)> _checkedKeys = new();
 
     // ============ Top toolbar ============
     // Wrapping panels: controls spill onto a second row instead of being clipped.
@@ -141,6 +148,23 @@ public sealed class MainForm : Form
     private static string IgnoredModKey(string modName) => $"Mod|{modName}|*";
     private static string IgnoredConflictKey(string modName, string type, int id) => $"Conflict|{modName}|{type}|{id}";
 
+    /// <summary>Selection key for a conflict node, or null if the tag is not a conflict.</summary>
+    private static (string, DbIdType, int)? ConflictKeyOf(TreeNode node)
+    {
+        var t = ParseNodeTag(node);
+        if (t.Length < 4 || t[0] != TagConflict) return null;
+        if (!Enum.TryParse<DbIdType>(t[2], out var type)) return null;
+        if (!int.TryParse(t[3], out var id)) return null;
+        return (t[1], type, id);
+    }
+
+    /// <summary>Check if a conflict node's key is in the checked set.</summary>
+    private bool IsKeyChecked(TreeNode node)
+    {
+        var key = ConflictKeyOf(node);
+        return key != null && _checkedKeys.Contains(key.Value);
+    }
+
     public MainForm()
     {
         StartPosition = FormStartPosition.CenterScreen;
@@ -182,6 +206,7 @@ public sealed class MainForm : Form
         _modTree.AfterSelect += ModTree_AfterSelect;
         _modTree.NodeMouseClick += ModTree_NodeMouseClick;
         _modTree.KeyDown += ModTree_KeyDown;
+        _modTree.BeforeExpand += ModTree_BeforeExpand;
         BuildStateImages();
         _modTree.ContextMenuStrip = _treeContextMenu;
         _treeContextMenu.Opening += TreeContextMenu_Opening;
@@ -345,6 +370,7 @@ public sealed class MainForm : Form
 
         SetBusy(true, L.T(_currentLang, "Scanning"));
         _modTree.Nodes.Clear();
+        _checkedKeys.Clear();
         ClearDetailPanel();
         _logBox.Clear();
         try { File.WriteAllText(s_logPath, string.Empty); } catch { }
@@ -430,6 +456,7 @@ public sealed class MainForm : Form
 
     /// <summary>
     /// Mod-centric tree: each mod lists the conflicts it takes part in.
+    /// Only creates top-level nodes and placeholders; child nodes are created on-demand in BeforeExpand.
     /// </summary>
     private void PopulateByModView()
     {
@@ -449,8 +476,6 @@ public sealed class MainForm : Form
             if (modIgnored && !showIgnored) continue;
             if (conflicts.Count == 0) continue;
 
-            // Counts already de-duplicated by SortMods; one detail exists per
-            // opponent, so the raw count would over-report the conflicting IDs
             var idCount = kvp.IdCount;
             var oppCount = kvp.OpponentCount;
             var modDisabled = _disabledMods.Contains(modName);
@@ -462,19 +487,66 @@ public sealed class MainForm : Form
                 $"{modName}  {prefix}({idCount} {L.T(_currentLang, "IdCountSuffix")} / {oppCount} {L.T(_currentLang, "OpponentCountSuffix")})");
             modNode.Tag = $"Mod|{modName}|{idCount}";
             if (modIgnored || modDisabled) modNode.ForeColor = Color.Gray;
-            modNode.StateImageIndex = modIgnored ? StateChecked : StateUnchecked;
 
-            var kids = new List<TreeNode>(conflicts.Count);
-            var ignoredTag = L.T(_currentLang, "IgnoredTag") + " ";
+            // Add a placeholder node so the expand arrow is visible
+            modNode.Nodes.Add(new TreeNode("...") { Tag = TagPlaceholder });
+
+            // Compute initial parent state from the checked keys
+            int checkedCount = 0, totalCount = 0;
+            var seen = new HashSet<(DbIdType, int)>();
             foreach (var detail in conflicts)
             {
-                // Skip building a lookup key when there is nothing to look up
                 var ci = modIgnored || (ignoredSet.Count > 0
                     && ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id)));
                 if (ci && !showIgnored) continue;
 
-                // A row can face several mods at once; name them all, trimming
-                // the tail so one very popular ID cannot produce a huge label
+                if (seen.Add((detail.Type, detail.Id)))
+                {
+                    totalCount++;
+                    if (!ci && _checkedKeys.Contains((modName, detail.Type, detail.Id)))
+                        checkedCount++;
+                }
+            }
+
+            if (totalCount == 0)
+                modNode.StateImageIndex = StateUnchecked;
+            else if (checkedCount == 0)
+                modNode.StateImageIndex = StateUnchecked;
+            else if (checkedCount == totalCount)
+                modNode.StateImageIndex = StateChecked;
+            else
+                modNode.StateImageIndex = StateMixed;
+
+            if (modNode.Nodes.Count > 0)
+                built.Add(modNode);
+        }
+
+        AddTopLevelNodes(built);
+    }
+
+    /// <summary>
+    /// Build child nodes for a Mod node when it is expanded.
+    /// </summary>
+    private void BuildModChildren(TreeNode modNode, List<ConflictDetail> conflicts)
+    {
+        try
+        {
+            var tags = ParseNodeTag(modNode);
+            if (tags.Length < 2 || tags[0] != TagMod) return;
+            var modName = tags[1];
+
+            var showIgnored = _showIgnoredCheck.Checked;
+            var ignoredSet = _currentResult?.Inventory.IgnoredConflicts ?? new();
+            var kids = new List<TreeNode>(conflicts.Count);
+            var ignoredTag = L.T(_currentLang, "IgnoredTag") + " ";
+
+            foreach (var detail in conflicts)
+            {
+                var ci = ignoredSet.Contains(IgnoredModKey(modName))
+                    || (ignoredSet.Count > 0
+                        && ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id)));
+                if (ci && !showIgnored) continue;
+
                 var opp = detail.OpponentModName;
                 var oppText = detail.Opponents.Count <= 3
                     ? string.Join(", ", detail.Opponents.Select(o => o.ModName))
@@ -485,21 +557,17 @@ public sealed class MainForm : Form
                     $"{(ci ? ignoredTag : "")}ID:{detail.Id}  ⇄  {oppText}");
                 kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
                 if (ci) kid.ForeColor = Color.Gray;
-                kid.StateImageIndex = ci ? StateChecked : StateUnchecked;
+                kid.StateImageIndex = ci || IsKeyChecked(kid) ? StateChecked : StateUnchecked;
                 kids.Add(kid);
             }
 
+            modNode.Nodes.Clear();
             if (kids.Count > 0) modNode.Nodes.AddRange(kids.ToArray());
-
-            if (modNode.Nodes.Count > 0)
-            {
-                RefreshParentState(modNode);
-                built.Add(modNode);
-            }
         }
-
-        // One AddRange beats thousands of individual Add calls
-        AddTopLevelNodes(built);
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] BuildModChildren: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -531,6 +599,7 @@ public sealed class MainForm : Form
     /// <summary>
     /// ID-centric tree: each conflict lists every mod that claims the ID.
     /// A base-game party is shown but never selectable, since its files must not change.
+    /// Only creates top-level nodes and placeholders; child nodes are created on-demand in BeforeExpand.
     /// </summary>
     private void PopulateByIdView()
     {
@@ -546,7 +615,53 @@ public sealed class MainForm : Form
                 $"{conflict.Type} #{conflict.Id}  ({conflict.Parties.Count} {L.T(_currentLang, "ModCountSuffix")})");
             idNode.Tag = $"{TagConflictGroup}|{conflict.Type}|{conflict.Id}";
 
+            // Add a placeholder node so the expand arrow is visible
+            idNode.Nodes.Add(new TreeNode("...") { Tag = TagPlaceholder });
+
+            // Compute initial parent state from the checked keys
+            int checkedCount = 0, selectableCount = 0;
+            foreach (var party in conflict.Parties)
+            {
+                var isBase = string.Equals(party.ModName, ScanEngine.BaseGameName, StringComparison.Ordinal);
+                var ignored = ignoredSet.Contains(IgnoredModKey(party.ModName))
+                    || ignoredSet.Contains(IgnoredConflictKey(party.ModName, conflict.Type.ToString(), conflict.Id));
+                if (ignored && !showIgnored) continue;
+
+                if (!isBase)
+                {
+                    selectableCount++;
+                    if (!ignored && _checkedKeys.Contains((party.ModName, conflict.Type, conflict.Id)))
+                        checkedCount++;
+                }
+            }
+
+            if (selectableCount == 0)
+                idNode.StateImageIndex = StateUnchecked;
+            else if (checkedCount == 0)
+                idNode.StateImageIndex = StateUnchecked;
+            else if (checkedCount == selectableCount)
+                idNode.StateImageIndex = StateChecked;
+            else
+                idNode.StateImageIndex = StateMixed;
+
+            if (idNode.Nodes.Count > 0)
+                built.Add(idNode);
+        }
+
+        AddTopLevelNodes(built);
+    }
+
+    /// <summary>
+    /// Build child nodes for an ID node when it is expanded.
+    /// </summary>
+    private void BuildIdChildren(TreeNode idNode, ConflictItem conflict)
+    {
+        try
+        {
+            var showIgnored = _showIgnoredCheck.Checked;
+            var ignoredSet = _currentResult?.Inventory.IgnoredConflicts ?? new();
             var kids = new List<TreeNode>(conflict.Parties.Count);
+
             foreach (var party in conflict.Parties)
             {
                 var isBase = string.Equals(party.ModName, ScanEngine.BaseGameName, StringComparison.Ordinal);
@@ -559,22 +674,19 @@ public sealed class MainForm : Form
                     : $"{(ignored ? L.T(_currentLang, "IgnoredTag") + " " : "")}{party.ModName}";
 
                 var kid = new TreeNode(label);
-                // Same shape as the mod view, so selection and repair paths are shared
                 kid.Tag = $"{TagConflict}|{party.ModName}|{conflict.Type}|{conflict.Id}|{ScanEngine.BaseGameName}|{party.RelativePath}|{(ignored ? "1" : "0")}";
                 if (ignored || isBase) kid.ForeColor = Color.Gray;
-                kid.StateImageIndex = ignored ? StateChecked : StateUnchecked;
+                kid.StateImageIndex = ignored || IsKeyChecked(kid) ? StateChecked : StateUnchecked;
                 kids.Add(kid);
             }
 
-            if (kids.Count > 0)
-            {
-                idNode.Nodes.AddRange(kids.ToArray());
-                RefreshParentState(idNode);
-                built.Add(idNode);
-            }
+            idNode.Nodes.Clear();
+            if (kids.Count > 0) idNode.Nodes.AddRange(kids.ToArray());
         }
-
-        AddTopLevelNodes(built);
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] BuildIdChildren: {ex.Message}");
+        }
     }
 
     /// <summary>Order conflicts for the ID view: most contested first, then by type and ID.</summary>
@@ -786,6 +898,41 @@ public sealed class MainForm : Form
         }
     }
 
+    private void ModTree_BeforeExpand(object? sender, TreeViewCancelEventArgs e)
+    {
+        try
+        {
+            var node = e.Node;
+            if (node == null || node.Nodes.Count != 1) return;
+            if (ParseNodeTag(node.Nodes[0]).FirstOrDefault() != TagPlaceholder) return;
+
+            _modTree.BeginUpdate();
+            try
+            {
+                var tags = ParseNodeTag(node);
+                if (tags.Length < 2) return;
+
+                // Determine node type and build children accordingly
+                if (tags[0] == TagMod)
+                {
+                    var modName = tags[1];
+                    if (_conflictMap != null && _conflictMap.TryGetValue(modName, out var conflicts))
+                        BuildModChildren(node, conflicts);
+                }
+                else if (tags[0] == TagConflictGroup && tags.Length >= 3)
+                {
+                    if (!Enum.TryParse<DbIdType>(tags[1], out var type) || !int.TryParse(tags[2], out var id))
+                        return;
+                    var conflict = _currentResult?.Conflicts.FirstOrDefault(c => c.Type == type && c.Id == id);
+                    if (conflict != null)
+                        BuildIdChildren(node, conflict);
+                }
+            }
+            finally { _modTree.EndUpdate(); }
+        }
+        catch (Exception ex) { AppendLog($"[ERROR] BeforeExpand: {ex.Message}"); }
+    }
+
     private void ToggleNode(TreeNode node)
     {
         var tags = ParseNodeTag(node);
@@ -796,11 +943,65 @@ public sealed class MainForm : Form
         {
             if (tags[0] == TagMod)
             {
-                // Parent: select all when not fully selected, otherwise clear all
-                var target = node.StateImageIndex == StateChecked ? StateUnchecked : StateChecked;
-                node.StateImageIndex = target;
+                // Parent: select all visible non-ignored conflicts when not fully selected, otherwise clear all.
+                // Toggle keys for this mod in the _checkedKeys set.
+                if (_conflictMap == null || tags.Length < 2) return;
+                var modName = tags[1];
+                if (!_conflictMap.TryGetValue(modName, out var conflicts)) return;
+
+                var showIgnored = _showIgnoredCheck.Checked;
+                var ignoredSet = _currentResult?.Inventory.IgnoredConflicts ?? new();
+
+                // Determine current state from _checkedKeys, only counting visible conflicts
+                var seen = new HashSet<(DbIdType, int)>();
+                int checkedCount = 0, totalCount = 0;
+                foreach (var detail in conflicts)
+                {
+                    var ci = ignoredSet.Contains(IgnoredModKey(modName))
+                        || ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id));
+                    if (ci && !showIgnored) continue;
+
+                    if (seen.Add((detail.Type, detail.Id)))
+                    {
+                        totalCount++;
+                        if (_checkedKeys.Contains((modName, detail.Type, detail.Id)))
+                            checkedCount++;
+                    }
+                }
+
+                // Toggle: if everything is checked, uncheck all; otherwise check all
+                bool shouldCheck = !(checkedCount == totalCount);
+                seen.Clear();
+                foreach (var detail in conflicts)
+                {
+                    var ci = ignoredSet.Contains(IgnoredModKey(modName))
+                        || ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id));
+                    if (ci && !showIgnored) continue;
+
+                    if (seen.Add((detail.Type, detail.Id)))
+                    {
+                        var key = (modName, detail.Type, detail.Id);
+                        if (shouldCheck)
+                            _checkedKeys.Add(key);
+                        else
+                            _checkedKeys.Remove(key);
+                    }
+                }
+
+                // Update all created child nodes to reflect new state
                 foreach (TreeNode child in node.Nodes)
-                    child.StateImageIndex = target;
+                {
+                    var ctags = ParseNodeTag(child);
+                    if (ctags.FirstOrDefault() == TagPlaceholder) continue;
+                    if (ctags.Length >= 4 && ctags[0] == TagConflict)
+                    {
+                        var ci = ctags.Length > 6 && ctags[6] == "1";
+                        child.StateImageIndex = ci || IsKeyChecked(child) ? StateChecked : StateUnchecked;
+                    }
+                }
+
+                // Update parent node state
+                RefreshParentState(node);
             }
             else if (tags[0] == TagConflictGroup)
             {
@@ -810,10 +1011,19 @@ public sealed class MainForm : Form
             {
                 if (IsBaseGameNode(node)) return;
 
-                var target = IsChecked(node) ? StateUnchecked : StateChecked;
-                node.StateImageIndex = target;
+                var key = ConflictKeyOf(node);
+                if (key == null) return;
 
-                // Same (type, id) can appear once per opponent within this mod; keep them in sync
+                // Toggle this key
+                if (_checkedKeys.Contains(key.Value))
+                    _checkedKeys.Remove(key.Value);
+                else
+                    _checkedKeys.Add(key.Value);
+
+                var ci = tags.Length > 6 && tags[6] == "1";
+                node.StateImageIndex = ci || IsKeyChecked(node) ? StateChecked : StateUnchecked;
+
+                // Keep sibling nodes with same (type, id) in sync within the same parent
                 var type = tags[2];
                 var id = tags[3];
                 foreach (TreeNode sibling in node.Parent.Nodes)
@@ -821,7 +1031,18 @@ public sealed class MainForm : Form
                     if (ReferenceEquals(sibling, node) || IsBaseGameNode(sibling)) continue;
                     var ct = ParseNodeTag(sibling);
                     if (ct.Length >= 4 && ct[0] == TagConflict && ct[2] == type && ct[3] == id)
-                        sibling.StateImageIndex = target;
+                    {
+                        var sibKey = ConflictKeyOf(sibling);
+                        if (sibKey != null)
+                        {
+                            if (_checkedKeys.Contains(key.Value))
+                                _checkedKeys.Add(sibKey.Value);
+                            else
+                                _checkedKeys.Remove(sibKey.Value);
+                            var sibCi = ct.Length > 6 && ct[6] == "1";
+                            sibling.StateImageIndex = sibCi || IsKeyChecked(sibling) ? StateChecked : StateUnchecked;
+                        }
+                    }
                 }
 
                 RefreshParentState(node.Parent);
@@ -847,18 +1068,26 @@ public sealed class MainForm : Form
 
         foreach (TreeNode child in groupNode.Nodes)
         {
+            var ctags = ParseNodeTag(child);
+            if (ctags.FirstOrDefault() == TagPlaceholder) continue;
             if (IsBaseGameNode(child)) { hasBaseGame = true; continue; }
             selectable.Add(child);
         }
         if (selectable.Count == 0) return;
 
         // Clear when everything selectable is already selected
-        var allSelected = selectable.TrueForAll(IsChecked);
+        var allSelected = selectable.TrueForAll(IsKeyChecked);
         var keepFirst = !hasBaseGame && selectable.Count > 1;
 
         for (int i = 0; i < selectable.Count; i++)
         {
+            var key = ConflictKeyOf(selectable[i]);
+            if (key == null) continue;
             var selected = !allSelected && !(keepFirst && i == 0);
+            if (selected)
+                _checkedKeys.Add(key.Value);
+            else
+                _checkedKeys.Remove(key.Value);
             selectable[i].StateImageIndex = selected ? StateChecked : StateUnchecked;
         }
 
@@ -874,19 +1103,80 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// Re-derive a mod node's state from its children: none / some / all selected.
+    /// Re-derive a parent node's state from its children or from the checked keys if children
+    /// are not yet created (only a placeholder exists).
     /// </summary>
-    private static void RefreshParentState(TreeNode parent)
+    private void RefreshParentState(TreeNode parent)
     {
         if (parent.Nodes.Count == 0) return;
 
-        // The base-game row can never be selected, so it must not count towards "all"
+        var tags = ParseNodeTag(parent);
+        if (tags.Length < 2) return;
+
         int checkedCount = 0, selectableCount = 0;
-        foreach (TreeNode child in parent.Nodes)
+
+        // If children are not created (only placeholder), compute from _checkedKeys
+        if (parent.Nodes.Count == 1 && ParseNodeTag(parent.Nodes[0]).FirstOrDefault() == TagPlaceholder)
         {
-            if (IsBaseGameNode(child)) continue;
-            selectableCount++;
-            if (IsChecked(child)) checkedCount++;
+            if (tags[0] == TagMod)
+            {
+                var modName = tags[1];
+                if (_conflictMap != null && _conflictMap.TryGetValue(modName, out var conflicts))
+                {
+                    var seen = new HashSet<(DbIdType, int)>();
+                    var showIgnored = _showIgnoredCheck.Checked;
+                    var ignoredSet = _currentResult?.Inventory.IgnoredConflicts ?? new();
+                    foreach (var detail in conflicts)
+                    {
+                        var ci = ignoredSet.Contains(IgnoredModKey(modName))
+                            || ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id));
+                        if (ci && !showIgnored) continue;
+                        if (seen.Add((detail.Type, detail.Id)))
+                        {
+                            selectableCount++;
+                            if (!ci && _checkedKeys.Contains((modName, detail.Type, detail.Id)))
+                                checkedCount++;
+                        }
+                    }
+                }
+            }
+            else if (tags[0] == TagConflictGroup && tags.Length >= 3)
+            {
+                if (Enum.TryParse<DbIdType>(tags[1], out var type) && int.TryParse(tags[2], out var id))
+                {
+                    var conflict = _currentResult?.Conflicts.FirstOrDefault(c => c.Type == type && c.Id == id);
+                    if (conflict != null)
+                    {
+                        var showIgnored = _showIgnoredCheck.Checked;
+                        var ignoredSet = _currentResult?.Inventory.IgnoredConflicts ?? new();
+                        foreach (var party in conflict.Parties)
+                        {
+                            var isBase = string.Equals(party.ModName, ScanEngine.BaseGameName, StringComparison.Ordinal);
+                            var ignored = ignoredSet.Contains(IgnoredModKey(party.ModName))
+                                || ignoredSet.Contains(IgnoredConflictKey(party.ModName, conflict.Type.ToString(), conflict.Id));
+                            if (ignored && !showIgnored) continue;
+                            if (!isBase)
+                            {
+                                selectableCount++;
+                                if (!ignored && _checkedKeys.Contains((party.ModName, conflict.Type, conflict.Id)))
+                                    checkedCount++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            // Children are created: count them
+            foreach (TreeNode child in parent.Nodes)
+            {
+                var ctags = ParseNodeTag(child);
+                if (ctags.FirstOrDefault() == TagPlaceholder) continue;
+                if (IsBaseGameNode(child)) continue;
+                selectableCount++;
+                if (IsChecked(child)) checkedCount++;
+            }
         }
 
         if (selectableCount == 0) { parent.StateImageIndex = StateUnchecked; return; }
@@ -1185,10 +1475,13 @@ public sealed class MainForm : Form
 
     private int CountCheckedConflicts()
     {
+        // Count all keys in _checkedKeys that are not base game conflicts
         int count = 0;
-        foreach (TreeNode modNode in _modTree.Nodes)
-            foreach (TreeNode child in modNode.Nodes)
-                if (IsChecked(child) && !IsBaseGameNode(child)) count++;
+        foreach (var (modName, _, _) in _checkedKeys)
+        {
+            if (!string.Equals(modName, ScanEngine.BaseGameName, StringComparison.Ordinal))
+                count++;
+        }
         return count;
     }
 
@@ -1202,18 +1495,14 @@ public sealed class MainForm : Form
         UpdateBatchButtonText();
     }
 
-    private List<(string modName, DbIdType type, int id, string[] tags)> GetCheckedConflicts()
+    private List<(string modName, DbIdType type, int id)> GetCheckedConflicts()
     {
-        var list = new List<(string, DbIdType, int, string[])>();
-        var seen = new HashSet<(string, DbIdType, int)>();
-        foreach (TreeNode modNode in _modTree.Nodes)
-            foreach (TreeNode child in modNode.Nodes)
-                if (IsChecked(child) && !IsBaseGameNode(child))
-                {
-                    var t = ParseNodeTag(child);
-                    if (t.Length >= 4 && int.TryParse(t[3], out var id) && Enum.TryParse<DbIdType>(t[2], out var typ) && seen.Add((t[1], typ, id)))
-                        list.Add((t[1], typ, id, t));
-                }
+        var list = new List<(string, DbIdType, int)>();
+        foreach (var (modName, type, id) in _checkedKeys)
+        {
+            if (!string.Equals(modName, ScanEngine.BaseGameName, StringComparison.Ordinal))
+                list.Add((modName, type, id));
+        }
         return list;
     }
 
@@ -1237,7 +1526,7 @@ public sealed class MainForm : Form
             {
                 for (int i = 0; i < conflicts.Count; i++)
                 {
-                    var (modName, type, id, _) = conflicts[i];
+                    var (modName, type, id) = conflicts[i];
                     var conflict = all.FirstOrDefault(c => c.Type == type && c.Id == id);
                     var tgt = conflict?.Parties.FirstOrDefault(p => string.Equals(p.ModName, modName, StringComparison.OrdinalIgnoreCase));
                     if (conflict == null || tgt == null) continue;
@@ -1275,7 +1564,7 @@ public sealed class MainForm : Form
 
         // One load/save for the whole batch rather than a file round trip per conflict
         var keys = new List<string>(conflicts.Count);
-        foreach (var (modName, type, id, _) in conflicts)
+        foreach (var (modName, type, id) in conflicts)
         {
             keys.Add(IgnoredConflictKey(modName, type.ToString(), id));
             AppendLog($"[IGNORE] {type}#{id} in {modName}");
@@ -1286,8 +1575,19 @@ public sealed class MainForm : Form
 
     private void ExpandAllButton_Click(object? sender, EventArgs e)
     {
+        // Warn if there are many top-level nodes, as expanding all can be slow
+        if (_modTree.Nodes.Count > 200)
+        {
+            var msg = string.Format(
+                L.T(_currentLang, "ExpandAllWarning") ?? $"展开全部 {_modTree.Nodes.Count} 个节点可能需要较长时间，是否继续？",
+                _modTree.Nodes.Count);
+            if (MessageBox.Show(this, msg, L.T(_currentLang, "ExpandAll"), MessageBoxButtons.YesNo, MessageBoxIcon.Question)
+                != DialogResult.Yes)
+                return;
+        }
+
         _modTree.BeginUpdate();
-        foreach (TreeNode node in _modTree.Nodes) node.Expand();
+        foreach (TreeNode node in _modTree.Nodes) node.ExpandAll();
         _modTree.EndUpdate();
     }
 
