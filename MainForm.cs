@@ -1,23 +1,38 @@
+// Aliased rather than a plain using: that namespace also has a ContentAlignment,
+// which would collide with System.Drawing.ContentAlignment used across this form.
+using CheckBoxState = System.Windows.Forms.VisualStyles.CheckBoxState;
+using CheckBoxRenderer = System.Windows.Forms.CheckBoxRenderer;
+
 namespace DivaScanner.WinForms;
 
 public sealed class MainForm : Form
 {
     private const string TagMod = "Mod";
     private const string TagConflict = "Conflict";
+    private const string TagConflictGroup = "ConflictGroup";
+
+    private const int StateUnchecked = 0;
+    private const int StateChecked = 1;
+    private const int StateMixed = 2;
+
+    private static bool IsChecked(TreeNode node) => node.StateImageIndex == StateChecked;
 
     // ============ Top toolbar ============
+    // Wrapping panels: controls spill onto a second row instead of being clipped.
     private readonly FlowLayoutPanel _toolbar = new()
     {
-        Dock = DockStyle.Top, Height = 40, Padding = new Padding(4),
-        WrapContents = false, AutoSize = false
+        Dock = DockStyle.Top, Padding = new Padding(4),
+        WrapContents = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
     };
-    private readonly TextBox _modsPathTextBox = new() { ReadOnly = true, Width = 300 };
-    private readonly Button _selectButton = new() { Text = "浏览...", AutoSize = true };
-    private readonly Button _scanButton = new() { Text = "开始扫描", AutoSize = true };
-    private readonly Button _reportButton = new() { Text = "生成报告", AutoSize = true };
-    private readonly ComboBox _langCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
-    private readonly CheckBox _includeDisabledCheck = new() { Text = "含禁用Mod", AutoSize = true, Checked = true };
-    private readonly CheckBox _showIgnoredCheck = new() { Text = "显示忽略项", AutoSize = true };
+    private readonly Label _pathLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 7, 3, 3) };
+    private readonly TextBox _modsPathTextBox = new() { ReadOnly = true, Width = 300, Margin = new Padding(3, 4, 3, 3) };
+    private readonly Button _selectButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Button _scanButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Button _reportButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Label _langLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 7, 3, 3) };
+    private readonly ComboBox _langCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170, Margin = new Padding(3, 4, 3, 3) };
+    private readonly CheckBox _includeDisabledCheck = new() { AutoSize = true, Checked = true, Margin = new Padding(3, 7, 3, 3) };
+    private readonly CheckBox _showIgnoredCheck = new() { AutoSize = true, Margin = new Padding(3, 7, 3, 3) };
 
     // ============ Progress area ============
     private readonly Panel _progressPanel = new() { Dock = DockStyle.Top, Height = 30, Padding = new Padding(4) };
@@ -27,34 +42,50 @@ public sealed class MainForm : Form
     // ============ Batch action toolbar ============
     private readonly FlowLayoutPanel _batchToolbar = new()
     {
-        Dock = DockStyle.Top, Height = 36, Padding = new Padding(4), WrapContents = false
+        Dock = DockStyle.Top, Padding = new Padding(4),
+        WrapContents = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
     };
-    private readonly Button _batchFixButton = new() { Text = "批量修复 (0)", AutoSize = true };
-    private readonly Button _batchIgnoreButton = new() { Text = "批量忽略 (0)", AutoSize = true };
-    private readonly Button _expandAllButton = new() { Text = "全部展开", AutoSize = true };
-    private readonly Button _collapseAllButton = new() { Text = "全部折叠", AutoSize = true };
+    private readonly Label _batchLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 7, 3, 3) };
+    private readonly Button _batchFixButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Button _batchIgnoreButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Button _expandAllButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Button _collapseAllButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Label _sortLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 7, 3, 3) };
+    private readonly ComboBox _sortCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, Margin = new Padding(3, 4, 3, 3) };
+    private readonly Label _viewLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 7, 3, 3) };
+    private readonly RadioButton _viewByModRadio = new() { AutoSize = true, Checked = true, Margin = new Padding(3, 7, 3, 3) };
+    private readonly RadioButton _viewByIdRadio = new() { AutoSize = true, Margin = new Padding(3, 7, 3, 3) };
 
     // ============ Content area ============
     private readonly SplitContainer _mainSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
     private readonly SplitContainer _treeSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
-    private readonly TreeView _modTree = new() { Dock = DockStyle.Fill, ShowNodeToolTips = true, CheckBoxes = true };
+    private readonly TreeView _modTree = new() { Dock = DockStyle.Fill, ShowNodeToolTips = true, CheckBoxes = false };
     private readonly Panel _detailPanel = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
     private readonly FlowLayoutPanel _detailLayout = new()
     {
         Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
         Padding = new Padding(8), AutoSize = false
     };
+    private readonly Panel _logPanel = new() { Dock = DockStyle.Fill };
+    private readonly FlowLayoutPanel _logHeader = new()
+    {
+        Dock = DockStyle.Top, Padding = new Padding(4, 2, 4, 2),
+        WrapContents = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
+    };
+    private readonly Label _logLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 6, 8, 3) };
+    private readonly Button _openLogButton = new() { AutoSize = true, Margin = new Padding(3) };
     private readonly RichTextBox _logBox = new() { Dock = DockStyle.Fill, ReadOnly = true };
 
-    // Detail controls
+    // Detail controls. Buttons carry a fixed caption only; the mod name lives in
+    // _detailStats so a long name wraps instead of stretching a button off-panel.
     private readonly Label _detailTitle = new() { AutoSize = true };
     private readonly Label _detailStats = new() { AutoSize = true, ForeColor = Color.Gray };
-    private readonly Button _fixModButton = new() { AutoSize = true };
-    private readonly Button _ignoreModButton = new() { AutoSize = true };
-    private readonly Button _fixSelfButton = new() { AutoSize = true };
-    private readonly Button _fixOpponentButton = new() { AutoSize = true };
-    private readonly Button _ignoreConflictButton = new() { AutoSize = true };
-    private readonly Button _restoreButton = new() { AutoSize = true };
+    private readonly Button _fixModButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+    private readonly Button _ignoreModButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+    private readonly Button _fixSelfButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+    private readonly Button _fixOpponentButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+    private readonly Button _ignoreConflictButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+    private readonly Button _restoreButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
 
     // ============ Context menu ============
     private readonly ContextMenuStrip _treeContextMenu = new();
@@ -66,6 +97,43 @@ public sealed class MainForm : Form
     private Dictionary<string, List<ConflictDetail>>? _conflictMap;
     private string _inventoryPath = string.Empty;
     private UiLanguage _currentLang = UiLanguage.ZhCn;
+    private bool _suppressSortEvent;
+
+    // Log buffering: the scan produces one line per file, far faster than a text box can render
+    private const int LogBufferLimit = 5000;
+    private const int LogBoxLineLimit = 4000;
+    private readonly List<string> _logBuffer = new();
+    private readonly System.Windows.Forms.Timer _logTimer = new() { Interval = 200 };
+
+    // The box is capped and cleared as it fills, so the full log also goes to a file
+    private static readonly string s_logPath =
+        Path.Combine(AppContext.BaseDirectory, "divascanner.log");
+
+    // Cached counts so a checkbox click does not rescan the whole tree
+    private int _checkedCount;
+    private int _lastProgressPercent = -1;
+
+    // Tracks the background ignore-list save so shutdown can wait for it to land
+    private Task _pendingSave = Task.CompletedTask;
+
+    // Mods disabled via config.toml; shown greyed out with a [Disabled] tag
+    private HashSet<string> _disabledMods = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Mod list ordering; index matches the entries of _sortCombo.</summary>
+    private enum SortMode
+    {
+        Name = 0,
+        ConflictIdCount = 1,
+        OpponentModCount = 2
+    }
+
+    /// <summary>Combo entry that renders a language as "简体中文 (zh-CN)".</summary>
+    private sealed class LangItem
+    {
+        public LangItem(UiLanguage lang) => Lang = lang;
+        public UiLanguage Lang { get; }
+        public override string ToString() => L.DisplayName(Lang);
+    }
 
     // Tag helpers
     private static string[] ParseNodeTag(TreeNode node) =>
@@ -77,17 +145,19 @@ public sealed class MainForm : Form
     {
         StartPosition = FormStartPosition.CenterScreen;
         WindowState = FormWindowState.Normal;
-        Text = "Project DIVA Mod 冲突扫描器";
+        Text = L.T(_currentLang, "AppTitle");
         Width = 1200; Height = 800;
         MinimumSize = new Size(900, 600);
+        // Follows the system UI font, so it scales with DPI and has CJK glyphs
+        Font = SystemFonts.MessageBoxFont ?? Font;
 
         // ============ Top toolbar ============
-        _toolbar.Controls.Add(new Label { Text = "路径:", AutoSize = true, TextAlign = ContentAlignment.MiddleCenter });
+        _toolbar.Controls.Add(_pathLabel);
         _toolbar.Controls.Add(_modsPathTextBox);
         _toolbar.Controls.Add(_selectButton);
         _toolbar.Controls.Add(_scanButton);
         _toolbar.Controls.Add(_reportButton);
-        _toolbar.Controls.Add(new Label { Text = "语言:", AutoSize = true, TextAlign = ContentAlignment.MiddleCenter });
+        _toolbar.Controls.Add(_langLabel);
         _toolbar.Controls.Add(_langCombo);
 
         // ============ Progress panel ============
@@ -95,27 +165,34 @@ public sealed class MainForm : Form
         _progressPanel.Controls.Add(_progressLabel);
 
         // ============ Batch toolbar ============
-        _batchToolbar.Controls.Add(new Label { Text = "批量操作:", AutoSize = true, TextAlign = ContentAlignment.MiddleCenter });
+        _batchToolbar.Controls.Add(_batchLabel);
         _batchToolbar.Controls.Add(_batchFixButton);
         _batchToolbar.Controls.Add(_batchIgnoreButton);
-        _batchToolbar.Controls.Add(new Label { Text = "  |  ", AutoSize = true });
         _batchToolbar.Controls.Add(_expandAllButton);
         _batchToolbar.Controls.Add(_collapseAllButton);
+        _batchToolbar.Controls.Add(_viewLabel);
+        _batchToolbar.Controls.Add(_viewByModRadio);
+        _batchToolbar.Controls.Add(_viewByIdRadio);
+        _batchToolbar.Controls.Add(_sortLabel);
+        _batchToolbar.Controls.Add(_sortCombo);
         _batchToolbar.Controls.Add(_includeDisabledCheck);
         _batchToolbar.Controls.Add(_showIgnoredCheck);
 
         // ============ TreeView ============
         _modTree.AfterSelect += ModTree_AfterSelect;
-        _modTree.AfterCheck += ModTree_AfterCheck;
-        _modTree.Font = new Font("Consolas", 10);
+        _modTree.NodeMouseClick += ModTree_NodeMouseClick;
+        _modTree.KeyDown += ModTree_KeyDown;
+        BuildStateImages();
         _modTree.ContextMenuStrip = _treeContextMenu;
+        _treeContextMenu.Opening += TreeContextMenu_Opening;
         BuildContextMenu();
 
         // ============ Detail panel ============
         _detailPanel.Padding = new Padding(4);
-        _detailTitle.Font = new Font("Consolas", 10, FontStyle.Bold);
+        _detailTitle.Font = new Font(Font, FontStyle.Bold);
         _detailTitle.Margin = new Padding(0, 0, 0, 6);
         _detailStats.Margin = new Padding(0, 0, 0, 10);
+        _detailPanel.SizeChanged += (_, _) => ApplyDetailLabelWidth();
         _detailLayout.Controls.Add(_detailTitle);
         _detailLayout.Controls.Add(_detailStats);
         _detailLayout.Controls.Add(_fixModButton);
@@ -130,7 +207,11 @@ public sealed class MainForm : Form
         _treeSplit.Panel1.Controls.Add(_modTree);
         _treeSplit.Panel2.Controls.Add(_detailPanel);
         _mainSplit.Panel1.Controls.Add(_treeSplit);
-        _mainSplit.Panel2.Controls.Add(_logBox);
+        _logHeader.Controls.Add(_logLabel);
+        _logHeader.Controls.Add(_openLogButton);
+        _logPanel.Controls.Add(_logBox);
+        _logPanel.Controls.Add(_logHeader);
+        _mainSplit.Panel2.Controls.Add(_logPanel);
 
         // ============ Add to form (dock order: top to fill) ============
         Controls.Add(_mainSplit);
@@ -155,23 +236,90 @@ public sealed class MainForm : Form
         _fixOpponentButton.Click += FixOpponentButton_Click;
         _ignoreConflictButton.Click += IgnoreConflictButton_Click;
         _restoreButton.Click += RestoreButton_Click;
+        _openLogButton.Click += OpenLogButton_Click;
 
         // No global handlers - keep constructor minimal
 
         // Init detail state
         ClearDetailPanel();
 
-        // Init language combo
-        _langCombo.Items.AddRange(Enum.GetValues<UiLanguage>().Cast<object>().ToArray());
-        _langCombo.SelectedItem = _currentLang;
+        // Init language combo (LangItem renders as "简体中文 (zh-CN)")
+        foreach (var lang in Enum.GetValues<UiLanguage>())
+            _langCombo.Items.Add(new LangItem(lang));
+        SelectLangItem(_currentLang);
+
+        // Init sort combo; items are re-filled on every language switch
+        _sortCombo.SelectedIndexChanged += SortCombo_SelectedIndexChanged;
+        _viewByModRadio.CheckedChanged += ViewRadio_CheckedChanged;
+
+        _logTimer.Tick += (_, _) => FlushLog();
+        _logTimer.Start();
+
         UpdateUILanguage();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (e.Cancel) return;
+
+        _logTimer.Stop();
+
+        // Let an in-flight ignore-list save finish, or the last change is lost
+        try { _pendingSave.Wait(TimeSpan.FromSeconds(5)); } catch { }
+        FlushLog();
+
+        // Tearing down a large tree costs one delete message per node, which is what
+        // makes closing crawl. Everything worth keeping is already on disk, so hide
+        // the window and end the process rather than pay for a discarded teardown.
+        Hide();
+        Environment.Exit(0);
     }
 
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
-        _mainSplit.SplitterDistance = (int)(_mainSplit.Height * 0.7);
-        _treeSplit.SplitterDistance = (int)(_treeSplit.Height * 0.6);
+        ApplySplitterLayout();
+        ApplyDetailLabelWidth();
+    }
+
+    /// <summary>
+    /// _mainSplit is vertical (left content | right log) so its distance is a width;
+    /// _treeSplit is horizontal (tree over detail) so its distance is a height.
+    /// </summary>
+    private void ApplySplitterLayout()
+    {
+        try
+        {
+            _mainSplit.Panel1MinSize = 320;
+            _mainSplit.Panel2MinSize = 160;
+            _treeSplit.Panel1MinSize = 120;
+            _treeSplit.Panel2MinSize = 90;
+
+            var mainDistance = (int)(_mainSplit.Width * 0.7);
+            if (mainDistance > _mainSplit.Panel1MinSize && _mainSplit.Width - mainDistance > _mainSplit.Panel2MinSize)
+                _mainSplit.SplitterDistance = mainDistance;
+
+            // Detail pane takes roughly the bottom quarter so the tree shows more rows
+            var treeDistance = (int)(_treeSplit.Height * 0.75);
+            if (treeDistance > _treeSplit.Panel1MinSize && _treeSplit.Height - treeDistance > _treeSplit.Panel2MinSize)
+                _treeSplit.SplitterDistance = treeDistance;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] ApplySplitterLayout: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Cap the detail labels to the panel width so long mod names wrap instead of clipping.
+    /// </summary>
+    private void ApplyDetailLabelWidth()
+    {
+        var width = _detailPanel.ClientSize.Width - 24;
+        if (width <= 0) return;
+        _detailTitle.MaximumSize = new Size(width, 0);
+        _detailStats.MaximumSize = new Size(width, 0);
     }
 
     // ==================== Button handlers ====================
@@ -187,42 +335,56 @@ public sealed class MainForm : Form
     {
         if (string.IsNullOrWhiteSpace(_modsPathTextBox.Text) || !Directory.Exists(_modsPathTextBox.Text))
         {
-            MessageBox.Show(this, "请先选择有效的 Mods 目录。");
+            MessageBox.Show(this, L.T(_currentLang, "InvalidFolder"));
             return;
         }
 
-        _scanButton.Enabled = false;
-        _progressBar.Style = ProgressBarStyle.Marquee;
-        _progressLabel.Text = "扫描中...";
+        // A pending ignore-list save must land before rescanning: the scan reads the
+        // ignore set back from disk, and would otherwise revert unsaved changes.
+        try { await _pendingSave; } catch { }
+
+        SetBusy(true, L.T(_currentLang, "Scanning"));
         _modTree.Nodes.Clear();
         ClearDetailPanel();
         _logBox.Clear();
+        try { File.WriteAllText(s_logPath, string.Empty); } catch { }
 
         try
         {
             var includeDisabled = _includeDisabledCheck.Checked;
-            var result = await Task.Run(() =>
-                _scanEngine.Scan(_modsPathTextBox.Text, AppendLog, UpdateProgress, null, includeDisabled));
+
+            // The conflict map is O(N^2), so it is built off the UI thread together with the scan
+            var (result, map) = await Task.Run(() =>
+            {
+                var scanned = _scanEngine.Scan(_modsPathTextBox.Text, AppendLog, UpdateProgress, null, includeDisabled);
+                return (scanned, scanned.BuildConflictMap());
+            });
 
             _currentResult = result;
-            _conflictMap = result.BuildConflictMap();
+            _conflictMap = map;
             _inventoryPath = Path.Combine(_modsPathTextBox.Text, "mod_inventory.json");
+            RebuildDisabledMods();
 
-            PopulateConflictTree();
+            _progressLabel.Text = L.T(_currentLang, "BuildingTree");
+            Timed("PopulateConflictTree", PopulateConflictTree);
             _progressBar.Style = ProgressBarStyle.Continuous;
             _progressBar.Value = _progressBar.Maximum;
-            _progressLabel.Text = $"扫描完成，冲突数: {result.Conflicts.Count}";
+            if (_disabledMods.Count > 0)
+                _progressLabel.Text = string.Format(L.T(_currentLang, "ScanDoneWithDisabled"), result.Conflicts.Count, _disabledMods.Count);
+            else
+                _progressLabel.Text = string.Format(L.T(_currentLang, "ScanDoneStatus"), result.Conflicts.Count);
             AppendLog($"[DONE] 扫描完成，冲突数: {result.Conflicts.Count}");
         }
         catch (Exception ex)
         {
             AppendLog($"[ERROR] 扫描失败: {ex.Message}");
-            MessageBox.Show(this, ex.ToString(), "扫描失败");
-            _progressLabel.Text = "扫描失败";
+            MessageBox.Show(this, ex.ToString(), L.T(_currentLang, "ScanFailed"));
+            _progressLabel.Text = L.T(_currentLang, "ScanFailed");
         }
         finally
         {
-            _scanButton.Enabled = true;
+            SetBusy(false);
+            FlushLog();
         }
     }
 
@@ -247,50 +409,12 @@ public sealed class MainForm : Form
             {
                 _modTree.Nodes.Clear();
 
-                var showIgnored = _showIgnoredCheck.Checked;
-                var ignoredSet = _currentResult.Inventory.IgnoredConflicts;
-                var map = _conflictMap ?? new Dictionary<string, List<ConflictDetail>>();
+                if (_viewByIdRadio.Checked)
+                    PopulateByIdView();
+                else
+                    PopulateByModView();
 
-                foreach (var kvp in map)
-                {
-                    var modName = kvp.Key;
-                    var conflicts = kvp.Value;
-                    var modIgnored = ignoredSet.Contains(IgnoredModKey(modName));
-
-                    var visibleCount = conflicts.Count(c =>
-                        !modIgnored && !ignoredSet.Contains(IgnoredConflictKey(modName, c.Type.ToString(), c.Id)));
-
-                    if (modIgnored && !showIgnored) continue;
-                    if (conflicts.Count == 0) continue;
-
-                    var prefix = modIgnored ? "[忽略]" : "";
-                    var modNode = new TreeNode($"[+] {modName} {prefix}({visibleCount}/{conflicts.Count})");
-                    modNode.Tag = $"Mod|{modName}|{conflicts.Count}";
-                    if (modIgnored) modNode.ForeColor = Color.Gray;
-                    modNode.Checked = modIgnored;
-
-                    foreach (var detail in conflicts)
-                    {
-                        var ck = IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id);
-                        var ci = modIgnored || ignoredSet.Contains(ck);
-                        if (ci && !showIgnored) continue;
-
-                        var opp = detail.OpponentModName;
-                        var kid = new TreeNode(
-                            $"{(ci ? "[忽略]" : "")} ID:{detail.Id}  ⇄  {opp}");
-                        kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
-                        if (ci) kid.ForeColor = Color.Gray;
-                        kid.Checked = ci;
-                        modNode.Nodes.Add(kid);
-                    }
-
-                    if (modNode.Nodes.Count > 0)
-                    {
-                        _modTree.Nodes.Add(modNode);
-                    }
-                }
-
-                UpdateBatchButtonText();
+                RecountChecked();
             }
             finally
             {
@@ -300,8 +424,305 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             AppendLog($"[ERROR] PopulateConflictTree: {ex.Message}");
-            MessageBox.Show(this, ex.ToString(), "Error in PopulateConflictTree");
+            MessageBox.Show(this, ex.ToString(), "PopulateConflictTree");
         }
+    }
+
+    /// <summary>
+    /// Mod-centric tree: each mod lists the conflicts it takes part in.
+    /// </summary>
+    private void PopulateByModView()
+    {
+        if (_currentResult == null) return;
+
+        var showIgnored = _showIgnoredCheck.Checked;
+        var ignoredSet = _currentResult.Inventory.IgnoredConflicts;
+        var map = _conflictMap ?? new Dictionary<string, List<ConflictDetail>>();
+        var built = new List<TreeNode>(map.Count);
+
+        foreach (var kvp in SortMods(map, ignoredSet, showIgnored))
+        {
+            var modName = kvp.Name;
+            var conflicts = kvp.Details;
+            var modIgnored = ignoredSet.Contains(IgnoredModKey(modName));
+
+            if (modIgnored && !showIgnored) continue;
+            if (conflicts.Count == 0) continue;
+
+            // Counts already de-duplicated by SortMods; one detail exists per
+            // opponent, so the raw count would over-report the conflicting IDs
+            var idCount = kvp.IdCount;
+            var oppCount = kvp.OpponentCount;
+            var modDisabled = _disabledMods.Contains(modName);
+
+            var prefix = "";
+            if (modIgnored) prefix += $"{L.T(_currentLang, "IgnoredTag")} ";
+            if (modDisabled) prefix += $"{L.T(_currentLang, "DisabledTag")} ";
+            var modNode = new TreeNode(
+                $"{modName}  {prefix}({idCount} {L.T(_currentLang, "IdCountSuffix")} / {oppCount} {L.T(_currentLang, "OpponentCountSuffix")})");
+            modNode.Tag = $"Mod|{modName}|{idCount}";
+            if (modIgnored || modDisabled) modNode.ForeColor = Color.Gray;
+            modNode.StateImageIndex = modIgnored ? StateChecked : StateUnchecked;
+
+            var kids = new List<TreeNode>(conflicts.Count);
+            var ignoredTag = L.T(_currentLang, "IgnoredTag") + " ";
+            foreach (var detail in conflicts)
+            {
+                // Skip building a lookup key when there is nothing to look up
+                var ci = modIgnored || (ignoredSet.Count > 0
+                    && ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id)));
+                if (ci && !showIgnored) continue;
+
+                // A row can face several mods at once; name them all, trimming
+                // the tail so one very popular ID cannot produce a huge label
+                var opp = detail.OpponentModName;
+                var oppText = detail.Opponents.Count <= 3
+                    ? string.Join(", ", detail.Opponents.Select(o => o.ModName))
+                    : string.Join(", ", detail.Opponents.Take(3).Select(o => o.ModName))
+                      + $" +{detail.Opponents.Count - 3}";
+
+                var kid = new TreeNode(
+                    $"{(ci ? ignoredTag : "")}ID:{detail.Id}  ⇄  {oppText}");
+                kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
+                if (ci) kid.ForeColor = Color.Gray;
+                kid.StateImageIndex = ci ? StateChecked : StateUnchecked;
+                kids.Add(kid);
+            }
+
+            if (kids.Count > 0) modNode.Nodes.AddRange(kids.ToArray());
+
+            if (modNode.Nodes.Count > 0)
+            {
+                RefreshParentState(modNode);
+                built.Add(modNode);
+            }
+        }
+
+        // One AddRange beats thousands of individual Add calls
+        AddTopLevelNodes(built);
+    }
+
+    /// <summary>
+    /// Collect mods marked disabled in config.toml, keyed by the mod folder name.
+    /// </summary>
+    private void RebuildDisabledMods()
+    {
+        _disabledMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (_currentResult == null) return;
+
+        foreach (var entry in _currentResult.Inventory.Entries)
+        {
+            if (entry.IsEnabled) continue;
+            var path = entry.RelativePath;
+            var idx = path.IndexOfAny(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar });
+            _disabledMods.Add(idx < 0 ? path : path[..idx]);
+        }
+    }
+
+    /// <summary>
+    /// Insert the top-level rows in one call; thousands of individual Add calls
+    /// would be far slower.
+    /// </summary>
+    private void AddTopLevelNodes(List<TreeNode> built)
+    {
+        _modTree.Nodes.AddRange(built.ToArray());
+    }
+
+    /// <summary>
+    /// ID-centric tree: each conflict lists every mod that claims the ID.
+    /// A base-game party is shown but never selectable, since its files must not change.
+    /// </summary>
+    private void PopulateByIdView()
+    {
+        if (_currentResult == null) return;
+
+        var showIgnored = _showIgnoredCheck.Checked;
+        var ignoredSet = _currentResult.Inventory.IgnoredConflicts;
+        var built = new List<TreeNode>(_currentResult.Conflicts.Count);
+
+        foreach (var conflict in SortConflicts(_currentResult.Conflicts))
+        {
+            var idNode = new TreeNode(
+                $"{conflict.Type} #{conflict.Id}  ({conflict.Parties.Count} {L.T(_currentLang, "ModCountSuffix")})");
+            idNode.Tag = $"{TagConflictGroup}|{conflict.Type}|{conflict.Id}";
+
+            var kids = new List<TreeNode>(conflict.Parties.Count);
+            foreach (var party in conflict.Parties)
+            {
+                var isBase = string.Equals(party.ModName, ScanEngine.BaseGameName, StringComparison.Ordinal);
+                var ignored = ignoredSet.Contains(IgnoredModKey(party.ModName))
+                    || ignoredSet.Contains(IgnoredConflictKey(party.ModName, conflict.Type.ToString(), conflict.Id));
+                if (ignored && !showIgnored) continue;
+
+                var label = isBase
+                    ? $"{L.T(_currentLang, "BaseGameParty")}  ({L.T(_currentLang, "BaseGameNotRepairable")})"
+                    : $"{(ignored ? L.T(_currentLang, "IgnoredTag") + " " : "")}{party.ModName}";
+
+                var kid = new TreeNode(label);
+                // Same shape as the mod view, so selection and repair paths are shared
+                kid.Tag = $"{TagConflict}|{party.ModName}|{conflict.Type}|{conflict.Id}|{ScanEngine.BaseGameName}|{party.RelativePath}|{(ignored ? "1" : "0")}";
+                if (ignored || isBase) kid.ForeColor = Color.Gray;
+                kid.StateImageIndex = ignored ? StateChecked : StateUnchecked;
+                kids.Add(kid);
+            }
+
+            if (kids.Count > 0)
+            {
+                idNode.Nodes.AddRange(kids.ToArray());
+                RefreshParentState(idNode);
+                built.Add(idNode);
+            }
+        }
+
+        AddTopLevelNodes(built);
+    }
+
+    /// <summary>Order conflicts for the ID view: most contested first, then by type and ID.</summary>
+    private List<ConflictItem> SortConflicts(List<ConflictItem> conflicts)
+    {
+        var list = new List<ConflictItem>(conflicts);
+        var mode = (SortMode)Math.Max(0, _sortCombo.SelectedIndex);
+
+        if (mode == SortMode.Name)
+        {
+            list.Sort((a, b) =>
+            {
+                int cmp = a.Type.CompareTo(b.Type);
+                return cmp != 0 ? cmp : a.Id.CompareTo(b.Id);
+            });
+        }
+        else
+        {
+            list.Sort((a, b) =>
+            {
+                int cmp = b.Parties.Count.CompareTo(a.Parties.Count);
+                if (cmp != 0) return cmp;
+                cmp = a.Type.CompareTo(b.Type);
+                return cmp != 0 ? cmp : a.Id.CompareTo(b.Id);
+            });
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Order mods by the selected sort mode. Counts use the same visibility rules as the tree.
+    /// </summary>
+    /// <summary>A mod plus its pre-computed counts, so sorting never recomputes them.</summary>
+    private readonly record struct ModStats(
+        string Name, List<ConflictDetail> Details, int IdCount, int OpponentCount);
+
+    /// <summary>
+    /// Order mods by the selected sort mode. The counts are worked out once per mod
+    /// up front: computing them inside the comparer would repeat the work for every
+    /// one of the O(n log n) comparisons.
+    /// </summary>
+    private List<ModStats> SortMods(
+        Dictionary<string, List<ConflictDetail>> map, HashSet<string> ignoredSet, bool showIgnored)
+    {
+        var list = new List<ModStats>(map.Count);
+        foreach (var kvp in map)
+        {
+            var visible = VisibleDetails(kvp.Key, kvp.Value, ignoredSet, showIgnored);
+            list.Add(new ModStats(kvp.Key, kvp.Value,
+                CountDistinctIds(visible), CountDistinctOpponents(visible)));
+        }
+
+        var mode = (SortMode)Math.Max(0, _sortCombo.SelectedIndex);
+        switch (mode)
+        {
+            // Each count sort falls back to the other count before the name, so mods
+            // tied on the primary figure are still ordered most-contested first
+            case SortMode.ConflictIdCount:
+                list.Sort((a, b) =>
+                {
+                    int cmp = b.IdCount.CompareTo(a.IdCount);
+                    if (cmp != 0) return cmp;
+                    cmp = b.OpponentCount.CompareTo(a.OpponentCount);
+                    return cmp != 0 ? cmp : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                });
+                break;
+            case SortMode.OpponentModCount:
+                list.Sort((a, b) =>
+                {
+                    int cmp = b.OpponentCount.CompareTo(a.OpponentCount);
+                    if (cmp != 0) return cmp;
+                    cmp = b.IdCount.CompareTo(a.IdCount);
+                    return cmp != 0 ? cmp : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                });
+                break;
+            default:
+                list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+                break;
+        }
+
+        return list;
+    }
+
+    private static List<ConflictDetail> VisibleDetails(string modName, List<ConflictDetail> details,
+        HashSet<string> ignoredSet, bool showIgnored)
+    {
+        if (showIgnored) return details;
+        // Nothing is ignored, so every detail is visible and no keys need building
+        if (ignoredSet.Count == 0) return details;
+        if (ignoredSet.Contains(IgnoredModKey(modName))) return new List<ConflictDetail>();
+
+        var visible = new List<ConflictDetail>(details.Count);
+        foreach (var d in details)
+            if (!ignoredSet.Contains(IgnoredConflictKey(modName, d.Type.ToString(), d.Id)))
+                visible.Add(d);
+        return visible;
+    }
+
+    private static int CountDistinctIds(List<ConflictDetail> details)
+    {
+        var seen = new HashSet<(DbIdType, int)>();
+        foreach (var d in details) seen.Add((d.Type, d.Id));
+        return seen.Count;
+    }
+
+    private static int CountDistinctOpponents(List<ConflictDetail> details)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in details)
+            foreach (var o in d.Opponents)
+                seen.Add(o.ModName);
+        return seen.Count;
+    }
+
+    private void SortCombo_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if (_suppressSortEvent) return;
+        Timed("PopulateConflictTree", PopulateConflictTree);
+    }
+
+    // Only the mod radio is wired: the pair raises two events per switch, so one is enough
+    private void ViewRadio_CheckedChanged(object? sender, EventArgs e)
+    {
+        if (_currentResult != null) Timed("PopulateConflictTree", PopulateConflictTree);
+    }
+
+    /// <summary>
+    /// Build the 3-state checkbox images: unchecked / checked / mixed.
+    /// </summary>
+    private void BuildStateImages()
+    {
+        var size = (int)Math.Round(16 * DeviceDpi / 96.0);
+        var list = new ImageList { ImageSize = new Size(size, size), ColorDepth = ColorDepth.Depth32Bit };
+        var states = new[]
+        {
+            CheckBoxState.UncheckedNormal,
+            CheckBoxState.CheckedNormal,
+            CheckBoxState.MixedNormal
+        };
+        foreach (var state in states)
+        {
+            var bmp = new Bitmap(size, size);
+            using (var g = Graphics.FromImage(bmp))
+                CheckBoxRenderer.DrawCheckBox(g, new Point(0, 0), state);
+            list.Images.Add(bmp);
+        }
+        _modTree.StateImageList = list;
     }
 
     private void ModTree_AfterSelect(object? sender, TreeViewEventArgs e)
@@ -316,6 +737,7 @@ public sealed class MainForm : Form
             {
                 case TagMod: ShowModDetail(tags); break;
                 case TagConflict: ShowConflictDetail(tags); break;
+                case TagConflictGroup: ShowConflictGroupDetail(e.Node, tags); break;
                 default: ClearDetailPanel(); break;
             }
         }
@@ -326,43 +748,152 @@ public sealed class MainForm : Form
         }
     }
 
-    private void ModTree_AfterCheck(object? sender, TreeViewEventArgs e)
+    private void ModTree_NodeMouseClick(object? sender, TreeNodeMouseClickEventArgs e)
     {
         try
         {
             if (e.Node is null) return;
-            var tags = ParseNodeTag(e.Node);
-            if (tags.Length < 2) return;
 
-            // Cascade: checking a mod node checks all children
-            if (tags[0] == TagMod && e.Node.Nodes.Count > 0)
-            {
-                foreach (TreeNode child in e.Node.Nodes)
-                    if (child.Checked != e.Node.Checked) child.Checked = e.Node.Checked;
-            }
+            // Only the state-image strip to the left of the label toggles the node.
+            // HitTest is the primary check; the manual bounds keep it clickable in case
+            // a visual style does not report the StateImage location.
+            var iconWidth = _modTree.StateImageList?.ImageSize.Width ?? 16;
+            var strip = new Rectangle(e.Node.Bounds.Left - iconWidth, e.Node.Bounds.Top, iconWidth, e.Node.Bounds.Height);
+            var onStateImage = _modTree.HitTest(e.X, e.Y).Location == TreeViewHitTestLocations.StateImage
+                || strip.Contains(e.X, e.Y);
+            if (!onStateImage) return;
 
-            // Cascade: checking a conflict node auto-checks same (Type, Id) across all mods
-            if (tags[0] == TagConflict && tags.Length >= 4 && e.Node.Checked)
-            {
-                var type = tags[2];
-                var id = tags[3];
-                foreach (TreeNode modNode in _modTree.Nodes)
-                {
-                    foreach (TreeNode child in modNode.Nodes)
-                    {
-                        var ct = ParseNodeTag(child);
-                        if (ct.Length >= 4 && ct[0] == TagConflict && ct[2] == type && ct[3] == id)
-                            if (!child.Checked) child.Checked = true;
-                    }
-                }
-            }
-
-            UpdateBatchButtonText();
+            ToggleNode(e.Node);
         }
         catch (Exception ex)
         {
-            AppendLog($"[ERROR] AfterCheck: {ex.Message}");
+            AppendLog($"[ERROR] NodeMouseClick: {ex.Message}");
         }
+    }
+
+    private void ModTree_KeyDown(object? sender, KeyEventArgs e)
+    {
+        try
+        {
+            if (e.KeyCode != Keys.Space || _modTree.SelectedNode is null) return;
+            ToggleNode(_modTree.SelectedNode);
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] KeyDown: {ex.Message}");
+        }
+    }
+
+    private void ToggleNode(TreeNode node)
+    {
+        var tags = ParseNodeTag(node);
+        if (tags.Length < 2) return;
+
+        _modTree.BeginUpdate();
+        try
+        {
+            if (tags[0] == TagMod)
+            {
+                // Parent: select all when not fully selected, otherwise clear all
+                var target = node.StateImageIndex == StateChecked ? StateUnchecked : StateChecked;
+                node.StateImageIndex = target;
+                foreach (TreeNode child in node.Nodes)
+                    child.StateImageIndex = target;
+            }
+            else if (tags[0] == TagConflictGroup)
+            {
+                SelectConflictGroup(node);
+            }
+            else if (tags[0] == TagConflict && tags.Length >= 4 && node.Parent != null)
+            {
+                if (IsBaseGameNode(node)) return;
+
+                var target = IsChecked(node) ? StateUnchecked : StateChecked;
+                node.StateImageIndex = target;
+
+                // Same (type, id) can appear once per opponent within this mod; keep them in sync
+                var type = tags[2];
+                var id = tags[3];
+                foreach (TreeNode sibling in node.Parent.Nodes)
+                {
+                    if (ReferenceEquals(sibling, node) || IsBaseGameNode(sibling)) continue;
+                    var ct = ParseNodeTag(sibling);
+                    if (ct.Length >= 4 && ct[0] == TagConflict && ct[2] == type && ct[3] == id)
+                        sibling.StateImageIndex = target;
+                }
+
+                RefreshParentState(node.Parent);
+            }
+        }
+        finally
+        {
+            _modTree.EndUpdate();
+        }
+
+        RecountChecked();
+    }
+
+    /// <summary>
+    /// Selecting a whole conflict. When the base game owns the ID every mod has to move,
+    /// so all of them are selected; otherwise the first mod keeps the ID and the rest are
+    /// selected, which resolves the clash with the fewest edits.
+    /// </summary>
+    private void SelectConflictGroup(TreeNode groupNode)
+    {
+        var selectable = new List<TreeNode>();
+        var hasBaseGame = false;
+
+        foreach (TreeNode child in groupNode.Nodes)
+        {
+            if (IsBaseGameNode(child)) { hasBaseGame = true; continue; }
+            selectable.Add(child);
+        }
+        if (selectable.Count == 0) return;
+
+        // Clear when everything selectable is already selected
+        var allSelected = selectable.TrueForAll(IsChecked);
+        var keepFirst = !hasBaseGame && selectable.Count > 1;
+
+        for (int i = 0; i < selectable.Count; i++)
+        {
+            var selected = !allSelected && !(keepFirst && i == 0);
+            selectable[i].StateImageIndex = selected ? StateChecked : StateUnchecked;
+        }
+
+        RefreshParentState(groupNode);
+    }
+
+    /// <summary>The base game is a conflict party but its files are never repair targets.</summary>
+    private static bool IsBaseGameNode(TreeNode node)
+    {
+        var tags = ParseNodeTag(node);
+        return tags.Length >= 2 && tags[0] == TagConflict
+            && string.Equals(tags[1], ScanEngine.BaseGameName, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Re-derive a mod node's state from its children: none / some / all selected.
+    /// </summary>
+    private static void RefreshParentState(TreeNode parent)
+    {
+        if (parent.Nodes.Count == 0) return;
+
+        // The base-game row can never be selected, so it must not count towards "all"
+        int checkedCount = 0, selectableCount = 0;
+        foreach (TreeNode child in parent.Nodes)
+        {
+            if (IsBaseGameNode(child)) continue;
+            selectableCount++;
+            if (IsChecked(child)) checkedCount++;
+        }
+
+        if (selectableCount == 0) { parent.StateImageIndex = StateUnchecked; return; }
+
+        parent.StateImageIndex = checkedCount == 0 ? StateUnchecked
+            : checkedCount == selectableCount ? StateChecked
+            : StateMixed;
     }
 
     private void ShowModDetail(string[] tags)
@@ -373,9 +904,9 @@ public sealed class MainForm : Form
             var cc = tags.Length > 2 ? tags[2] : "0";
             var ignored = (_currentResult?.Inventory.IgnoredConflicts ?? new()).Contains(IgnoredModKey(mn));
 
-            _detailTitle.Text = $"[Mod] {mn}  ({cc})";
-            _detailStats.Text = $"共 {cc} 个冲突";
-            _fixModButton.Text = L.T(_currentLang, "FixThisMod") + $" ({mn})";
+            _detailTitle.Text = $"[Mod] {mn}";
+            _detailStats.Text = string.Format(L.T(_currentLang, "DetailModStats"), cc);
+            _fixModButton.Text = L.T(_currentLang, "FixThisMod");
             _fixModButton.Visible = true; _fixModButton.Enabled = !ignored;
             _ignoreModButton.Text = ignored ? L.T(_currentLang, "Restore") : L.T(_currentLang, "IgnoreThisMod");
             _ignoreModButton.Visible = true;
@@ -391,6 +922,41 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>Detail for an ID-view group node: who claims this ID.</summary>
+    private void ShowConflictGroupDetail(TreeNode node, string[] tags)
+    {
+        try
+        {
+            if (tags.Length < 3) { ClearDetailPanel(); return; }
+
+            var names = new List<string>();
+            var hasBaseGame = false;
+            foreach (TreeNode child in node.Nodes)
+            {
+                if (IsBaseGameNode(child)) { hasBaseGame = true; continue; }
+                var ct = ParseNodeTag(child);
+                if (ct.Length >= 2) names.Add(ct[1]);
+            }
+
+            _detailTitle.Text = $"[{L.T(_currentLang, "ConflictTag")}] {tags[1]} #{tags[2]}";
+            _detailStats.Text = hasBaseGame
+                ? $"{L.T(_currentLang, "BaseGameClash")}\r\n{string.Join(", ", names)}"
+                : string.Join(", ", names);
+
+            _fixModButton.Visible = false;
+            _ignoreModButton.Visible = false;
+            _fixSelfButton.Visible = false;
+            _fixOpponentButton.Visible = false;
+            _ignoreConflictButton.Visible = false;
+            _restoreButton.Visible = false;
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] ShowConflictGroupDetail: {ex.Message}");
+            ClearDetailPanel();
+        }
+    }
+
     private void ShowConflictDetail(string[] tags)
     {
         try
@@ -399,13 +965,13 @@ public sealed class MainForm : Form
             var mn = tags[1]; var typ = tags[2]; var id = tags[3];
             var opp = tags[4]; var ignored = tags[6] == "1";
 
-            _detailTitle.Text = $"[冲突] {typ} #{id}";
-            _detailStats.Text = $"冲突方: {mn} ⇄ {opp}";
+            _detailTitle.Text = $"[{L.T(_currentLang, "ConflictTag")}] {typ} #{id}";
+            _detailStats.Text = string.Format(L.T(_currentLang, "DetailConflictStats"), mn, opp);
             _fixModButton.Visible = false;
             _ignoreModButton.Visible = false;
-            _fixSelfButton.Text = L.T(_currentLang, "FixSelf") + $" ({mn})";
+            _fixSelfButton.Text = L.T(_currentLang, "FixSelf");
             _fixSelfButton.Visible = true; _fixSelfButton.Enabled = !ignored;
-            _fixOpponentButton.Text = L.T(_currentLang, "FixOpponent") + $" ({opp})";
+            _fixOpponentButton.Text = L.T(_currentLang, "FixOpponent");
             _fixOpponentButton.Visible = true; _fixOpponentButton.Enabled = !ignored;
             _ignoreConflictButton.Visible = !ignored;
             _restoreButton.Visible = ignored;
@@ -419,7 +985,7 @@ public sealed class MainForm : Form
 
     private void ClearDetailPanel()
     {
-        _detailTitle.Text = "← 选择节点";
+        _detailTitle.Text = L.T(_currentLang, "SelectNodeHint");
         _detailStats.Text = "";
         _fixModButton.Visible = false;
         _ignoreModButton.Visible = false;
@@ -431,48 +997,86 @@ public sealed class MainForm : Form
 
     // ==================== Context Menu ====================
 
+    /// <summary>
+    /// Rebuilds the menu captions; called again on every language switch, so the
+    /// Opening handler is wired separately in the constructor to avoid stacking up.
+    /// </summary>
     private void BuildContextMenu()
     {
         _treeContextMenu.Items.Clear();
-        _treeContextMenu.Items.Add("修复自身", null, (_, _) => FixSelfButton_Click(this, EventArgs.Empty));
-        _treeContextMenu.Items.Add("修复对手", null, (_, _) => FixOpponentButton_Click(this, EventArgs.Empty));
+        _treeContextMenu.Items.Add(L.T(_currentLang, "FixSelf"), null, (_, _) => FixSelfButton_Click(this, EventArgs.Empty));
+        _treeContextMenu.Items.Add(L.T(_currentLang, "FixOpponent"), null, (_, _) => FixOpponentButton_Click(this, EventArgs.Empty));
         _treeContextMenu.Items.Add(new ToolStripSeparator());
-        _treeContextMenu.Items.Add("忽略此冲突", null, (_, _) => IgnoreConflictButton_Click(this, EventArgs.Empty));
-        _treeContextMenu.Items.Add("恢复此冲突", null, (_, _) => RestoreButton_Click(this, EventArgs.Empty));
-        _treeContextMenu.Opening += (_, e) =>
-        {
-            var node = _modTree.SelectedNode;
-            if (node == null) { e.Cancel = true; return; }
-            var tags = ParseNodeTag(node);
-            bool isConflict = tags.Length > 0 && tags[0] == TagConflict;
-            bool ignored = tags.Length > 6 && tags[6] == "1";
-            _treeContextMenu.Items[0].Visible = isConflict;
-            _treeContextMenu.Items[1].Visible = isConflict;
-            _treeContextMenu.Items[3].Visible = isConflict && !ignored;
-            _treeContextMenu.Items[4].Visible = isConflict && ignored;
-        };
+        _treeContextMenu.Items.Add(L.T(_currentLang, "IgnoreConflict"), null, (_, _) => IgnoreConflictButton_Click(this, EventArgs.Empty));
+        _treeContextMenu.Items.Add(L.T(_currentLang, "Restore"), null, (_, _) => RestoreButton_Click(this, EventArgs.Empty));
+    }
+
+    private void TreeContextMenu_Opening(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        var node = _modTree.SelectedNode;
+        if (node == null || _treeContextMenu.Items.Count < 5) { e.Cancel = true; return; }
+        var tags = ParseNodeTag(node);
+        bool isConflict = tags.Length > 0 && tags[0] == TagConflict;
+        bool ignored = tags.Length > 6 && tags[6] == "1";
+        _treeContextMenu.Items[0].Visible = isConflict;
+        _treeContextMenu.Items[1].Visible = isConflict;
+        _treeContextMenu.Items[3].Visible = isConflict && !ignored;
+        _treeContextMenu.Items[4].Visible = isConflict && ignored;
+        if (!isConflict) e.Cancel = true;
     }
 
     // ==================== Actions ====================
 
-    private void FixModButton_Click(object? sender, EventArgs e)
+    private async void FixModButton_Click(object? sender, EventArgs e)
     {
         if (_modTree.SelectedNode == null || _currentResult == null) return;
         var tags = ParseNodeTag(_modTree.SelectedNode);
         if (tags[0] != TagMod) return;
         var mn = tags[1];
         if (_conflictMap == null || !_conflictMap.TryGetValue(mn, out var list)) return;
+
+        SetBusy(true, string.Format(L.T(_currentLang, "RepairingMod"), mn));
         try
         {
-            _progressLabel.Text = $"修复 Mod '{mn}' 中...";
-            Task.Run(() => _repairEngine.RepairModConflicts(_modsPathTextBox.Text, mn, list, _currentResult.Inventory))
-                .ContinueWith(_ =>
-                {
-                    AppendLog($"[REPAIR] Mod '{mn}' 全部冲突已修复");
-                    Invoke(() => { _progressLabel.Text = "修复完成"; ScanButton_Click(null, EventArgs.Empty); });
-                });
+            var root = _modsPathTextBox.Text;
+            var inventory = _currentResult.Inventory;
+            // await rather than ContinueWith, so a failure surfaces instead of
+            // being swallowed and reported as success
+            await Task.Run(() => _repairEngine.RepairModConflicts(root, mn, list, inventory));
+
+            AppendLog($"[REPAIR] Mod '{mn}' 全部冲突已修复");
+            _progressLabel.Text = L.T(_currentLang, "RepairDone");
+            ScanButton_Click(null, EventArgs.Empty);
         }
-        catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), "修复失败"); }
+        catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), L.T(_currentLang, "RepairFailed")); }
+        finally { SetBusy(false); }
+    }
+
+    /// <summary>
+    /// Persist ignore changes and refresh the view. The conflict data itself is
+    /// unchanged, so the expensive map rebuild is skipped and only the tree is redrawn.
+    /// </summary>
+    private void ApplyIgnoreChange(IEnumerable<string> keys, bool ignored)
+    {
+        if (_currentResult == null) return;
+        var list = keys as IList<string> ?? keys.ToList();
+
+        // Update the in-memory set and redraw at once: the inventory is already
+        // loaded, so there is no reason to make the user wait on the disk
+        var set = _currentResult.Inventory.IgnoredConflicts;
+        foreach (var key in list)
+            if (ignored) set.Add(key); else set.Remove(key);
+
+        Timed("PopulateConflictTree", PopulateConflictTree);
+
+        // Persist in the background; the file only records what is already true in memory
+        var path = _inventoryPath;
+        var snapshot = new HashSet<string>(set);
+        _pendingSave = Task.Run(() =>
+        {
+            try { InventoryStore.SaveIgnoredConflicts(path, snapshot); }
+            catch (Exception ex) { AppendLog($"[ERROR] 保存忽略列表失败: {ex.Message}"); }
+        });
     }
 
     private void IgnoreModButton_Click(object? sender, EventArgs e)
@@ -481,10 +1085,10 @@ public sealed class MainForm : Form
         var tags = ParseNodeTag(_modTree.SelectedNode);
         if (tags[0] != TagMod) return;
         var mn = tags[1];
-        var ignoring = !_ignoreModButton.Text.Contains("取消");
-        InventoryStore.ToggleIgnoreConflict(_inventoryPath, IgnoredModKey(mn), ignoring);
+        // Read the real state instead of guessing from the button caption, which is localized
+        var ignoring = !(_currentResult?.Inventory.IgnoredConflicts ?? new()).Contains(IgnoredModKey(mn));
         AppendLog(ignoring ? $"[IGNORE] Mod '{mn}'" : $"[RESTORE] Mod '{mn}'");
-        RefreshTreeFromMemory();
+        ApplyIgnoreChange(new[] { IgnoredModKey(mn) }, ignoring);
     }
 
     private void FixSelfButton_Click(object? sender, EventArgs e) => _ = FixConflict(true);
@@ -511,7 +1115,7 @@ public sealed class MainForm : Form
             AppendLog($"[REPAIR] {typ}#{id} in {tgtMod}");
             ScanButton_Click(null, EventArgs.Empty);
         }
-        catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), "修复失败"); }
+        catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), L.T(_currentLang, "RepairFailed")); }
     }
 
     private void IgnoreConflictButton_Click(object? sender, EventArgs e)
@@ -519,9 +1123,8 @@ public sealed class MainForm : Form
         if (_modTree.SelectedNode == null) return;
         var t = ParseNodeTag(_modTree.SelectedNode);
         if (t[0] != TagConflict || t.Length < 7) return;
-        InventoryStore.ToggleIgnoreConflict(_inventoryPath, IgnoredConflictKey(t[1], t[2], int.Parse(t[3])), true);
         AppendLog($"[IGNORE] {t[2]}#{t[3]}");
-        RefreshTreeFromMemory();
+        ApplyIgnoreChange(new[] { IgnoredConflictKey(t[1], t[2], int.Parse(t[3])) }, true);
     }
 
     private void RestoreButton_Click(object? sender, EventArgs e)
@@ -529,20 +1132,18 @@ public sealed class MainForm : Form
         if (_modTree.SelectedNode == null) return;
         var t = ParseNodeTag(_modTree.SelectedNode);
         if (t[0] != TagConflict || t.Length < 7) return;
-        InventoryStore.ToggleIgnoreConflict(_inventoryPath, IgnoredConflictKey(t[1], t[2], int.Parse(t[3])), false);
         AppendLog($"[RESTORE] {t[2]}#{t[3]}");
-        RefreshTreeFromMemory();
+        ApplyIgnoreChange(new[] { IgnoredConflictKey(t[1], t[2], int.Parse(t[3])) }, false);
     }
 
     // ==================== Batch operations ====================
 
     private void UpdateBatchButtonText()
     {
-        var checkedCount = CountCheckedConflicts();
-        _batchFixButton.Text = $"批量修复 ({checkedCount})";
-        _batchIgnoreButton.Text = $"批量忽略 ({checkedCount})";
-        _batchFixButton.Enabled = checkedCount > 0;
-        _batchIgnoreButton.Enabled = checkedCount > 0;
+        _batchFixButton.Text = $"{L.T(_currentLang, "BatchFix")} ({_checkedCount})";
+        _batchIgnoreButton.Text = $"{L.T(_currentLang, "BatchIgnore")} ({_checkedCount})";
+        _batchFixButton.Enabled = _checkedCount > 0;
+        _batchIgnoreButton.Enabled = _checkedCount > 0;
     }
 
     private int CountCheckedConflicts()
@@ -550,19 +1151,30 @@ public sealed class MainForm : Form
         int count = 0;
         foreach (TreeNode modNode in _modTree.Nodes)
             foreach (TreeNode child in modNode.Nodes)
-                if (child.Checked) count++;
+                if (IsChecked(child) && !IsBaseGameNode(child)) count++;
         return count;
+    }
+
+    /// <summary>
+    /// Recount and refresh the batch buttons. Called after a toggle or a rebuild;
+    /// the count is cached so the buttons themselves never trigger a tree walk.
+    /// </summary>
+    private void RecountChecked()
+    {
+        _checkedCount = CountCheckedConflicts();
+        UpdateBatchButtonText();
     }
 
     private List<(string modName, DbIdType type, int id, string[] tags)> GetCheckedConflicts()
     {
         var list = new List<(string, DbIdType, int, string[])>();
+        var seen = new HashSet<(string, DbIdType, int)>();
         foreach (TreeNode modNode in _modTree.Nodes)
             foreach (TreeNode child in modNode.Nodes)
-                if (child.Checked)
+                if (IsChecked(child) && !IsBaseGameNode(child))
                 {
                     var t = ParseNodeTag(child);
-                    if (t.Length >= 4 && int.TryParse(t[3], out var id) && Enum.TryParse<DbIdType>(t[2], out var typ))
+                    if (t.Length >= 4 && int.TryParse(t[3], out var id) && Enum.TryParse<DbIdType>(t[2], out var typ) && seen.Add((t[1], typ, id)))
                         list.Add((t[1], typ, id, t));
                 }
         return list;
@@ -573,21 +1185,33 @@ public sealed class MainForm : Form
         var conflicts = GetCheckedConflicts();
         if (conflicts.Count == 0) return;
 
-        _progressLabel.Text = $"批量修复 {conflicts.Count} 个冲突...";
+        SetBusy(true, string.Format(L.T(_currentLang, "BatchRepairing"), conflicts.Count));
         try
         {
-            foreach (var (modName, type, id, tags) in conflicts)
+            var root = _modsPathTextBox.Text;
+            var inventory = _currentResult!.Inventory;
+            var all = _currentResult.Conflicts;
+
+            // The whole batch runs as one background task rather than one per item
+            await Task.Run(() =>
             {
-                var conflict = _currentResult?.Conflicts.FirstOrDefault(c => c.Type == type && c.Id == id);
-                if (conflict == null) continue;
-                var tgt = conflict.Parties.FirstOrDefault(p => string.Equals(p.ModName, modName, StringComparison.OrdinalIgnoreCase));
-                if (tgt == null) continue;
-                await Task.Run(() => _repairEngine.Repair(_modsPathTextBox.Text, conflict, tgt, _currentResult!.Inventory));
-                AppendLog($"[REPAIR] {type}#{id} in {modName}");
-            }
+                for (int i = 0; i < conflicts.Count; i++)
+                {
+                    var (modName, type, id, _) = conflicts[i];
+                    var conflict = all.FirstOrDefault(c => c.Type == type && c.Id == id);
+                    var tgt = conflict?.Parties.FirstOrDefault(p => string.Equals(p.ModName, modName, StringComparison.OrdinalIgnoreCase));
+                    if (conflict == null || tgt == null) continue;
+
+                    _repairEngine.Repair(root, conflict, tgt, inventory);
+                    AppendLog($"[REPAIR] {type}#{id} in {modName}");
+                    UpdateProgress(i + 1, conflicts.Count);
+                }
+            });
+
             ScanButton_Click(null, EventArgs.Empty);
         }
-        catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), "批量修复失败"); }
+        catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), L.T(_currentLang, "BatchRepairFailed")); }
+        finally { SetBusy(false); }
     }
 
     private void BatchIgnoreButton_Click(object? sender, EventArgs e)
@@ -595,12 +1219,15 @@ public sealed class MainForm : Form
         var conflicts = GetCheckedConflicts();
         if (conflicts.Count == 0) return;
 
-        foreach (var (modName, type, id, tags) in conflicts)
+        // One load/save for the whole batch rather than a file round trip per conflict
+        var keys = new List<string>(conflicts.Count);
+        foreach (var (modName, type, id, _) in conflicts)
         {
-            InventoryStore.ToggleIgnoreConflict(_inventoryPath, IgnoredConflictKey(modName, type.ToString(), id), true);
+            keys.Add(IgnoredConflictKey(modName, type.ToString(), id));
             AppendLog($"[IGNORE] {type}#{id} in {modName}");
         }
-        RefreshTreeFromMemory();
+
+        ApplyIgnoreChange(keys, true);
     }
 
     private void ExpandAllButton_Click(object? sender, EventArgs e)
@@ -621,14 +1248,16 @@ public sealed class MainForm : Form
 
     private void IncludeDisabledCheck_Changed(object? sender, EventArgs e)
     {
-        // Only refresh UI from memory - do NOT re-scan
-        if (_currentResult != null)
-            RefreshTreeFromMemory();
+        // This is a scan-time filter: disabled mods are left out of the inventory
+        // altogether, so re-enabling them means scanning again to get them back.
+        if (_currentResult != null && !_isRefreshing)
+            ScanButton_Click(null, EventArgs.Empty);
     }
 
     private void ShowIgnoredCheck_Changed(object? sender, EventArgs e)
     {
-        RefreshTreeFromMemory();
+        // Pure display filter: the ignore set is already in memory, so just rebuild the tree
+        if (_currentResult != null) Timed("PopulateConflictTree", PopulateConflictTree);
     }
 
     // ==================== Refresh (UI only) ====================
@@ -638,17 +1267,15 @@ public sealed class MainForm : Form
     {
         if (_currentResult == null || _isRefreshing) return;
         _isRefreshing = true;
+        SetBusy(true, L.T(_currentLang, "Refreshing"));
 
         try
         {
-            await Task.Run(() =>
-            {
-                var inv = InventoryStore.TryLoad(_inventoryPath);
-                if (inv != null) _currentResult!.Inventory.IgnoredConflicts = inv.IgnoredConflicts;
-                _conflictMap = _currentResult!.BuildConflictMap();
-            });
+            // The in-memory ignore set is the source of truth, so the file is not re-read here
+            await Task.Run(() => _conflictMap = _currentResult!.BuildConflictMap());
 
-            Invoke(new MethodInvoker(PopulateConflictTree));
+            // Already back on the UI thread after await, so no Invoke needed
+            Timed("PopulateConflictTree", PopulateConflictTree);
         }
         catch (Exception ex)
         {
@@ -657,25 +1284,120 @@ public sealed class MainForm : Form
         finally
         {
             _isRefreshing = false;
+            SetBusy(false);
         }
     }
 
     // ==================== Log / Progress ====================
 
-    private void AppendLog(string msg)
+    /// <summary>
+    /// Shows that work is in progress and blocks input that would start more of it,
+    /// so the window stays responsive instead of appearing frozen.
+    /// </summary>
+    /// <summary>
+    /// Times an operation and logs it when it is slow enough for the user to notice,
+    /// so a freeze can be traced to the step that caused it.
+    /// </summary>
+    private void Timed(string label, Action action)
     {
-        if (InvokeRequired) { Invoke(() => AppendLog(msg)); return; }
-        _logBox.AppendText($"{DateTime.Now:HH:mm:ss} {msg}{Environment.NewLine}");
-        _logBox.ScrollToCaret();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try { action(); }
+        finally
+        {
+            sw.Stop();
+            if (sw.ElapsedMilliseconds >= 100)
+                AppendLog($"[PERF] {label}: {sw.ElapsedMilliseconds} ms");
+        }
     }
 
+    private void SetBusy(bool busy, string? status = null)
+    {
+        if (InvokeRequired) { BeginInvoke(() => SetBusy(busy, status)); return; }
+
+        UseWaitCursor = busy;
+        _scanButton.Enabled = !busy;
+        _batchFixButton.Enabled = !busy && _checkedCount > 0;
+        _batchIgnoreButton.Enabled = !busy && _checkedCount > 0;
+        _sortCombo.Enabled = !busy;
+        _viewByModRadio.Enabled = !busy;
+        _viewByIdRadio.Enabled = !busy;
+        _includeDisabledCheck.Enabled = !busy;
+        _showIgnoredCheck.Enabled = !busy;
+
+        if (busy) { _progressBar.Style = ProgressBarStyle.Marquee; _lastProgressPercent = -1; }
+        else _progressBar.Style = ProgressBarStyle.Continuous;
+        if (status != null) _progressLabel.Text = status;
+    }
+
+    /// <summary>
+    /// Queues a log line. The scan calls this once per file, so lines are buffered and
+    /// flushed on a timer instead of a blocking Invoke per line, which would otherwise
+    /// serialise the whole background scan against the UI thread.
+    /// </summary>
+    private void AppendLog(string msg)
+    {
+        lock (_logBuffer)
+        {
+            if (_logBuffer.Count >= LogBufferLimit) _logBuffer.RemoveAt(0);
+            _logBuffer.Add($"{DateTime.Now:HH:mm:ss} {msg}");
+        }
+    }
+
+    private void FlushLog()
+    {
+        string[] pending;
+        lock (_logBuffer)
+        {
+            if (_logBuffer.Count == 0) return;
+            pending = _logBuffer.ToArray();
+            _logBuffer.Clear();
+        }
+
+        var text = string.Join(Environment.NewLine, pending) + Environment.NewLine;
+
+        // Keep the box bounded; a full scan can emit far more lines than anyone reads
+        if (_logBox.Lines.Length > LogBoxLineLimit) _logBox.Clear();
+        _logBox.AppendText(text);
+
+        // The box gets truncated, so keep the complete log on disk for later reading
+        try { File.AppendAllText(s_logPath, text); }
+        catch { /* logging must never break the app */ }
+    }
+
+    private void OpenLogButton_Click(object? sender, EventArgs e)
+    {
+        try
+        {
+            FlushLog();
+            if (!File.Exists(s_logPath)) File.WriteAllText(s_logPath, string.Empty);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(s_logPath) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, s_logPath + Environment.NewLine + Environment.NewLine + ex.Message,
+                L.T(_currentLang, "LogLabel"));
+        }
+    }
+
+    /// <summary>
+    /// Called once per file from the scan thread. Uses BeginInvoke so the scan never
+    /// waits on the UI, and only repaints on change so it does not flood the queue.
+    /// </summary>
     private void UpdateProgress(int done, int total)
     {
-        if (InvokeRequired) { Invoke(() => UpdateProgress(done, total)); return; }
+        if (InvokeRequired)
+        {
+            var percent = total > 0 ? done * 100 / total : -1;
+            if (percent == _lastProgressPercent && done != total) return;
+            _lastProgressPercent = percent;
+            BeginInvoke(() => UpdateProgress(done, total));
+            return;
+        }
+
         if (total < 0)
         {
             _progressBar.Style = ProgressBarStyle.Marquee;
-            _progressLabel.Text = "扫描中...";
+            _progressLabel.Text = L.T(_currentLang, "Scanning");
         }
         else
         {
@@ -690,29 +1412,72 @@ public sealed class MainForm : Form
 
     private void LangCombo_SelectedIndexChanged(object? sender, EventArgs e)
     {
-        if (_langCombo.SelectedItem is UiLanguage lang)
-        { _currentLang = lang; UpdateUILanguage(); }
+        if (_langCombo.SelectedItem is LangItem item)
+        { _currentLang = item.Lang; UpdateUILanguage(); }
+    }
+
+    private void SelectLangItem(UiLanguage lang)
+    {
+        foreach (var item in _langCombo.Items)
+            if (item is LangItem li && li.Lang == lang) { _langCombo.SelectedItem = item; return; }
     }
 
     private void UpdateUILanguage()
     {
+        Text = L.T(_currentLang, "AppTitle");
+        _pathLabel.Text = L.T(_currentLang, "PathLabel");
         _selectButton.Text = L.T(_currentLang, "SelectModsDir");
         _scanButton.Text = L.T(_currentLang, "StartScan");
         _reportButton.Text = L.T(_currentLang, "ExportReport");
-        Text = L.T(_currentLang, "AppTitle");
+        _langLabel.Text = L.T(_currentLang, "LanguageLabel");
         _includeDisabledCheck.Text = L.T(_currentLang, "IncludeDisabledMods");
         _showIgnoredCheck.Text = L.T(_currentLang, "ShowIgnoredConflicts");
-        _batchFixButton.Text = "批量修复 (0)";
-        _batchIgnoreButton.Text = "批量忽略 (0)";
-        _expandAllButton.Text = L.T(_currentLang, "ExpandAll") ?? "全部展开";
-        _collapseAllButton.Text = L.T(_currentLang, "CollapseAll") ?? "全部折叠";
+        _batchLabel.Text = L.T(_currentLang, "BatchLabel");
+        _expandAllButton.Text = L.T(_currentLang, "ExpandAll");
+        _collapseAllButton.Text = L.T(_currentLang, "CollapseAll");
+        _sortLabel.Text = L.T(_currentLang, "SortLabel");
+        _logLabel.Text = L.T(_currentLang, "LogLabel");
+        _openLogButton.Text = L.T(_currentLang, "OpenLogFile");
+        _viewLabel.Text = L.T(_currentLang, "ViewLabel");
+        _viewByModRadio.Text = L.T(_currentLang, "ViewByMod");
+        _viewByIdRadio.Text = L.T(_currentLang, "ViewById");
         _fixModButton.Text = L.T(_currentLang, "FixThisMod");
         _ignoreModButton.Text = L.T(_currentLang, "IgnoreThisMod");
         _fixSelfButton.Text = L.T(_currentLang, "FixSelf");
         _fixOpponentButton.Text = L.T(_currentLang, "FixOpponent");
         _ignoreConflictButton.Text = L.T(_currentLang, "IgnoreConflict");
         _restoreButton.Text = L.T(_currentLang, "Restore");
+
+        // Keeps the current selection and the live checked count
+        RefillSortCombo();
+        UpdateBatchButtonText();
+        BuildContextMenu();
+
+        // Node captions are composed in PopulateConflictTree, so the tree has to be
+        // rebuilt for the localized suffixes to take effect
+        if (_currentResult != null) PopulateConflictTree();
+
         if (_modTree.SelectedNode != null)
             ModTree_AfterSelect(null, new TreeViewEventArgs(_modTree.SelectedNode));
+        else
+            ClearDetailPanel();
+    }
+
+    private void RefillSortCombo()
+    {
+        var previous = Math.Max(0, _sortCombo.SelectedIndex);
+        _suppressSortEvent = true;
+        try
+        {
+            _sortCombo.Items.Clear();
+            _sortCombo.Items.Add(L.T(_currentLang, "SortByName"));
+            _sortCombo.Items.Add(L.T(_currentLang, "SortByIdCount"));
+            _sortCombo.Items.Add(L.T(_currentLang, "SortByModCount"));
+            _sortCombo.SelectedIndex = Math.Min(previous, _sortCombo.Items.Count - 1);
+        }
+        finally
+        {
+            _suppressSortEvent = false;
+        }
     }
 }
