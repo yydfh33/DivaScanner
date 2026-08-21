@@ -29,6 +29,12 @@ public sealed class InventoryFile
     public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
     public List<InventoryEntry> Entries { get; set; } = new();
     public HashSet<string> IgnoredConflicts { get; set; } = new();
+    /// <summary>
+    /// Base game IDs per type, needed to avoid allocating IDs that collide with vanilla data.
+    /// Not persisted to JSON; populated fresh on each scan.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Dictionary<DbIdType, HashSet<int>> BaseGameIds { get; set; } = new();
 }
 
 public sealed class InventoryEntry
@@ -92,6 +98,10 @@ public sealed class ScanResult
 {
     public required InventoryFile Inventory { get; init; }
     public required List<ConflictItem> Conflicts { get; init; }
+    /// <summary>
+    /// Base game IDs per type, needed to avoid allocating IDs that collide with vanilla data.
+    /// </summary>
+    public Dictionary<DbIdType, HashSet<int>> BaseGameIds { get; init; } = new();
 
     /// <summary>
     /// Build conflict map on demand: Mod -> List of conflicts where that mod is a party.

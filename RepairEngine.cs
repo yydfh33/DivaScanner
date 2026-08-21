@@ -20,7 +20,12 @@ public sealed class RepairEngine
         };
     }
 
-    public int FindFreeId(IEnumerable<InventoryEntry> entries, DbIdType type)
+    /// <summary>
+    /// Find the lowest available ID for the given type.
+    /// Includes base game IDs to avoid collisions with vanilla data.
+    /// </summary>
+    public int FindFreeId(IEnumerable<InventoryEntry> entries, DbIdType type,
+        Dictionary<DbIdType, HashSet<int>>? baseGameIds = null)
     {
         var used = new HashSet<int>();
         foreach (var entry in entries)
@@ -30,7 +35,21 @@ public sealed class RepairEngine
                 used.Add(id);
         }
 
-        var candidate = used.Count == 0 ? 1 : used.Max() + 1;
+        // Include base game IDs if provided to avoid conflicts with vanilla data
+        if (baseGameIds != null && baseGameIds.TryGetValue(type, out var baseIds))
+        {
+            foreach (var id in baseIds)
+                used.Add(id);
+        }
+
+        // Prefer the lowest free slot so repaired IDs stay in a sane range instead of
+        // climbing past 65000; scan for the first gap in the used set.
+        if (used.Count == 0)
+            return 1;
+
+        // Walk upwards from 1 until a value is not taken. Probing the set directly
+        // avoids sorting tens of thousands of IDs on every single repair.
+        int candidate = 1;
         while (used.Contains(candidate))
             candidate++;
         return candidate;
@@ -41,7 +60,7 @@ public sealed class RepairEngine
         var fullPath = Path.Combine(modsRoot, target.RelativePath);
         EnsureBackup(fullPath);
 
-        var newId = FindFreeId(inventory.Entries, conflict.Type);
+        var newId = FindFreeId(inventory.Entries, conflict.Type, inventory.BaseGameIds);
         _parser.ReplaceIdAndSave(fullPath, conflict.Type, conflict.Id, newId);
 
         // Write back to inventory: update the Id in the inventory entry
@@ -75,7 +94,7 @@ public sealed class RepairEngine
             var fullPath = Path.Combine(modsRoot, targetPath);
             EnsureBackup(fullPath);
 
-            var newId = FindFreeId(inventory.Entries, detail.Type);
+            var newId = FindFreeId(inventory.Entries, detail.Type, inventory.BaseGameIds);
             _parser.ReplaceIdAndSave(fullPath, detail.Type, detail.Id, newId);
 
             // Write back to inventory: update the Id in the inventory entry

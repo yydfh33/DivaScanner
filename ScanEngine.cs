@@ -145,11 +145,13 @@ public sealed class ScanEngine
         }
 
         // Preserve ignored conflicts from previous inventory
+        var baseGameIds = conflictBuilder.GetBaseGameIds();
         var inventory = new InventoryFile
         {
             ModsRoot = modsRoot,
             Entries = entries,
-            IgnoredConflicts = ignoredConflicts
+            IgnoredConflicts = ignoredConflicts,
+            BaseGameIds = baseGameIds
         };
         InventoryStore.Save(inventoryPath, inventory);
         var conflicts = conflictBuilder.BuildConflicts();
@@ -157,7 +159,8 @@ public sealed class ScanEngine
         return new ScanResult
         {
             Inventory = inventory,
-            Conflicts = conflicts
+            Conflicts = conflicts,
+            BaseGameIds = baseGameIds
         };
     }
 
@@ -376,10 +379,23 @@ public sealed class ScanEngine
     /// </summary>
     private sealed class OptimizedConflictBuilder
     {
-        // (Type, Id) -> list of mod names that use this Id
-        private readonly Dictionary<(DbIdType Type, int Id), List<string>> _usageMap = new();
-        // (Type, Id, ModName) -> relative path (resolved only at ConflictItem build time)
-        private readonly Dictionary<(DbIdType Type, int Id, string ModName), string> _pathMap = new();
+        /// <summary>
+        /// Holds both a list (for insertion order) and a set (for fast lookup).
+        /// Preserves insertion order for conflict resolution rules.
+        /// </summary>
+        private sealed class ModNameTracking
+        {
+            public List<string> List { get; } = new();
+            public HashSet<string> Set { get; } = new(StringComparer.OrdinalIgnoreCase);
+        }
+
+        // (Type, Id) -> tracking for mod names that use this Id
+        private readonly Dictionary<(DbIdType Type, int Id), ModNameTracking> _usageMap = new();
+        // One path per mod per database kind, instead of one per individual ID:
+        // the old keying grew to a million entries and cost gigabytes.
+        private readonly Dictionary<(string ModName, DbIdType Type), string> _modTypePaths = new();
+        // Base game IDs accumulated during AddBaseGameEntry, per type
+        private readonly Dictionary<DbIdType, HashSet<int>> _baseGameIds = new();
         private readonly object _lock = new();
 
         public void AddEntry(InventoryEntry entry)
@@ -415,21 +431,34 @@ public sealed class ScanEngine
 
         private void AddUsages(DbIdType type, List<int> ids, string modName, string relativePath)
         {
+            // Accumulate base game IDs for later use in FindFreeId
+            if (modName == BaseGameName)
+            {
+                if (!_baseGameIds.TryGetValue(type, out var idSet))
+                {
+                    idSet = new HashSet<int>();
+                    _baseGameIds[type] = idSet;
+                }
+                foreach (var id in ids)
+                    idSet.Add(id);
+            }
+
             foreach (var id in ids)
             {
                 var key = (type, id);
-                if (!_usageMap.TryGetValue(key, out var modList))
+                if (!_usageMap.TryGetValue(key, out var tracking))
                 {
-                    modList = new List<string>();
-                    _usageMap[key] = modList;
+                    tracking = new ModNameTracking();
+                    _usageMap[key] = tracking;
                 }
 
-                // Record mod name (string) only, not full ConflictParty
-                if (!modList.Contains(modName, StringComparer.OrdinalIgnoreCase))
+                // Use HashSet for fast lookup, List for order preservation
+                if (!tracking.Set.Contains(modName))
                 {
-                    modList.Add(modName);
-                    // Track path mapping for later ConflictParty construction
-                    _pathMap[(type, id, modName)] = relativePath;
+                    tracking.Set.Add(modName);
+                    tracking.List.Add(modName);
+                    // One path per mod per type, preserving the first occurrence
+                    _modTypePaths.TryAdd((modName, type), relativePath);
                 }
             }
         }
@@ -441,15 +470,15 @@ public sealed class ScanEngine
             foreach (var kvp in _usageMap)
             {
                 var (type, id) = kvp.Key;
-                var modNames = kvp.Value;
+                var tracking = kvp.Value;
 
-                if (modNames.Count < 2)
+                if (tracking.List.Count < 2)
                     continue;
 
-                var parties = new List<ConflictParty>(modNames.Count);
-                foreach (var modName in modNames)
+                var parties = new List<ConflictParty>(tracking.List.Count);
+                foreach (var modName in tracking.List)
                 {
-                    var path = _pathMap.GetValueOrDefault((type, id, modName), modName);
+                    var path = _modTypePaths.GetValueOrDefault((modName, type), modName);
                     parties.Add(new ConflictParty { ModName = modName, RelativePath = path });
                 }
 
@@ -469,6 +498,14 @@ public sealed class ScanEngine
             });
 
             return conflicts;
+        }
+
+        /// <summary>
+        /// Return the accumulated base game IDs grouped by type.
+        /// </summary>
+        public Dictionary<DbIdType, HashSet<int>> GetBaseGameIds()
+        {
+            return _baseGameIds;
         }
     }
 }
