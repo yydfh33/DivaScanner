@@ -227,15 +227,15 @@ public sealed class DbParser
 
             SkipLengthPrefixedString(reader); // Name
 
-            // May contain child sprite texture entries
-            // Read count, then skip each child (Id + Name)
+            // Skip the child entries without recording them: their IDs are indexes
+            // within the set starting at 0, so treating them as global IDs would
+            // report a clash for every mod that merely references the same set.
             try
             {
                 var childCount = reader.ReadInt32();
                 for (int j = 0; j < childCount; j++)
                 {
-                    var childId = reader.ReadUInt32();
-                    idSets.SpriteIds.Add((int)childId);
+                    reader.ReadUInt32(); // child Id, intentionally not collected
                     SkipLengthPrefixedString(reader); // Name
                 }
             }
@@ -272,7 +272,6 @@ public sealed class DbParser
             (Kind: DbKind.ObjectDatabase, TypeName: "ObjectDatabase"),
             (Kind: DbKind.TextureDatabase, TypeName: "TextureDatabase"),
             (Kind: DbKind.SpriteDatabase, TypeName: "SpriteDatabase"),
-            (Kind: DbKind.StageDatabase, TypeName: "StageDatabase"),
             (Kind: DbKind.AetDatabase, TypeName: "AetDatabase")
         };
 
@@ -360,7 +359,6 @@ public sealed class DbParser
         DbIdType.Object => DbKind.ObjectDatabase,
         DbIdType.Texture => DbKind.TextureDatabase,
         DbIdType.Sprite => DbKind.SpriteDatabase,
-        DbIdType.Stage => DbKind.StageDatabase,
         DbIdType.Aet => DbKind.AetDatabase,
         _ => DbKind.Unknown
     };
@@ -377,14 +375,10 @@ public sealed class DbParser
                 FillIds(dbObject, new[] { "Textures", "TextureInfos" }, idSets.TextureIds);
                 break;
             case DbKind.SpriteDatabase:
-                // MML exposes the sets as "SpriteSets"; each set in turn holds the
-                // individual sprite and texture entries mods actually clash over.
+                // Only the set IDs are globally unique. The sprites and textures held
+                // inside a set are indexed per set and start at 0, so collecting them
+                // would report a clash for every mod that merely references a set.
                 FillIds(dbObject, new[] { "SpriteSets", "SpriteSetInfos" }, idSets.SpriteIds);
-                FillNestedIds(dbObject, new[] { "SpriteSets", "SpriteSetInfos" },
-                    new[] { "Sprites", "Textures" }, idSets.SpriteIds);
-                break;
-            case DbKind.StageDatabase:
-                FillIds(dbObject, new[] { "Stages", "StageInfos" }, idSets.StageIds);
                 break;
             case DbKind.AetDatabase:
                 FillIds(dbObject, new[] { "AetSets", "AetSetInfos" }, idSets.AetIds);
@@ -400,30 +394,11 @@ public sealed class DbParser
             DbIdType.Object => ReplaceIdsInCollection(dbObject, new[] { "Objects", "ObjectInfos" }, oldId, newId),
             DbIdType.Texture => ReplaceIdsInCollection(dbObject, new[] { "Textures", "TextureInfos" }, oldId, newId),
             DbIdType.Sprite => ReplaceIdsInCollection(dbObject, new[] { "SpriteSets", "SpriteSetInfos" }, oldId, newId),
-            DbIdType.Stage => ReplaceIdsInCollection(dbObject, new[] { "Stages", "StageInfos" }, oldId, newId),
             DbIdType.Aet => ReplaceIdsInCollection(dbObject, new[] { "AetSets", "AetSetInfos" }, oldId, newId),
             _ => 0
         };
     }
 
-    /// <summary>
-    /// Collect IDs from collections nested one level inside another collection,
-    /// e.g. the sprites and textures held by each sprite set.
-    /// </summary>
-    private static void FillNestedIds(object dbObject, IEnumerable<string> outerNames,
-        IEnumerable<string> innerNames, List<int> output)
-    {
-        var outerProp = outerNames.Select(name => dbObject.GetType().GetProperty(name)).FirstOrDefault(p => p is not null);
-        if (outerProp is null) return;
-        if (outerProp.GetValue(dbObject) is not System.Collections.IEnumerable outerItems) return;
-
-        foreach (var outerItem in outerItems)
-        {
-            if (outerItem is null) continue;
-            foreach (var innerName in innerNames)
-                FillIds(outerItem, new[] { innerName }, output);
-        }
-    }
 
     private static void FillIds(object dbObject, IEnumerable<string> collectionNames, List<int> output)
     {

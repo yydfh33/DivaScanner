@@ -14,7 +14,6 @@ public sealed class RepairEngine
             DbIdType.Object => entry.Ids.ObjectIds,
             DbIdType.Texture => entry.Ids.TextureIds,
             DbIdType.Sprite => entry.Ids.SpriteIds,
-            DbIdType.Stage => entry.Ids.StageIds,
             DbIdType.Aet => entry.Ids.AetIds,
             _ => new List<int>()
         };
@@ -134,7 +133,6 @@ public sealed class RepairEngine
                 sb.AppendLine($"    ObjectIds: {e.Ids.ObjectIds.Count}");
                 sb.AppendLine($"    TextureIds: {e.Ids.TextureIds.Count}");
                 sb.AppendLine($"    SpriteIds: {e.Ids.SpriteIds.Count}");
-                sb.AppendLine($"    StageIds: {e.Ids.StageIds.Count}");
                 sb.AppendLine($"    AetIds: {e.Ids.AetIds.Count}");
                 if (!string.IsNullOrWhiteSpace(e.ParseError))
                     sb.AppendLine($"    Error: {e.ParseError}");

@@ -252,7 +252,7 @@ public sealed class MainForm : Form
         _sortCombo.SelectedIndexChanged += SortCombo_SelectedIndexChanged;
         _viewByModRadio.CheckedChanged += ViewRadio_CheckedChanged;
 
-        _logTimer.Tick += (_, _) => FlushLog();
+        _logTimer.Tick += (_, _) => { FlushLog(); SampleResources(); };
         _logTimer.Start();
 
         UpdateUILanguage();
@@ -1300,15 +1300,69 @@ public sealed class MainForm : Form
     /// </summary>
     private void Timed(string label, Action action)
     {
+        var proc = System.Diagnostics.Process.GetCurrentProcess();
+        var gcBefore = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
+        var handlesBefore = proc.HandleCount;
+        var gdiBefore = GetGuiResources(proc.Handle, GuiResourcesGdiObjects);
+        var userBefore = GetGuiResources(proc.Handle, GuiResourcesUserObjects);
+
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try { action(); }
         finally
         {
             sw.Stop();
             if (sw.ElapsedMilliseconds >= 100)
-                AppendLog($"[PERF] {label}: {sw.ElapsedMilliseconds} ms");
+            {
+                proc.Refresh();
+                // A slow rebuild alone does not stall the whole desktop; GDI/USER
+                // handles and gen2 collections are what starve the window manager.
+                AppendLog(
+                    $"[PERF] {label}: {sw.ElapsedMilliseconds} ms | " +
+                    $"GC {GC.CollectionCount(0) - gcBefore.Item1}/{GC.CollectionCount(1) - gcBefore.Item2}/{GC.CollectionCount(2) - gcBefore.Item3} | " +
+                    $"heap {GC.GetTotalMemory(false) / 1048576} MB | " +
+                    $"ws {proc.WorkingSet64 / 1048576} MB | " +
+                    $"handles {proc.HandleCount} (+{proc.HandleCount - handlesBefore}) | " +
+                    $"gdi {GetGuiResources(proc.Handle, GuiResourcesGdiObjects)} (+{GetGuiResources(proc.Handle, GuiResourcesGdiObjects) - gdiBefore}) | " +
+                    $"user {GetGuiResources(proc.Handle, GuiResourcesUserObjects)} (+{GetGuiResources(proc.Handle, GuiResourcesUserObjects) - userBefore})");
+            }
         }
     }
+
+    /// <summary>
+    /// Records a resource high-water mark. Windows caps GDI and USER objects at
+    /// 10000 per process by default, and nearing that limit slows the whole desktop
+    /// (including the cursor), not just this window.
+    /// </summary>
+    private void SampleResources()
+    {
+        try
+        {
+            var proc = System.Diagnostics.Process.GetCurrentProcess();
+            var gdi = GetGuiResources(proc.Handle, GuiResourcesGdiObjects);
+            var user = GetGuiResources(proc.Handle, GuiResourcesUserObjects);
+            var peak = Math.Max(gdi, user);
+            if (peak <= _peakGuiResources) return;
+
+            _peakGuiResources = peak;
+            // Only report once per 1000 so the log does not fill with noise
+            if (peak / 1000 > _lastReportedGuiBand)
+            {
+                _lastReportedGuiBand = peak / 1000;
+                proc.Refresh();
+                AppendLog($"[RES] gdi={gdi} user={user} handles={proc.HandleCount} ws={proc.WorkingSet64 / 1048576} MB");
+            }
+        }
+        catch { /* diagnostics must never break the app */ }
+    }
+
+    private uint _peakGuiResources;
+    private uint _lastReportedGuiBand;
+
+    private const uint GuiResourcesGdiObjects = 0;
+    private const uint GuiResourcesUserObjects = 1;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
 
     private void SetBusy(bool busy, string? status = null)
     {

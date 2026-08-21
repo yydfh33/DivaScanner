@@ -8,7 +8,6 @@ public enum DbKind
     ObjectDatabase,
     TextureDatabase,
     SpriteDatabase,
-    StageDatabase,
     AetDatabase
 }
 
@@ -18,7 +17,6 @@ public enum DbIdType
     Object,
     Texture,
     Sprite,
-    Stage,
     Aet
 }
 
@@ -55,7 +53,6 @@ public sealed class DbIdSets
     public List<int> ObjectIds { get; set; } = new();
     public List<int> TextureIds { get; set; } = new();
     public List<int> SpriteIds { get; set; } = new();
-    public List<int> StageIds { get; set; } = new();
     public List<int> AetIds { get; set; } = new();
 }
 

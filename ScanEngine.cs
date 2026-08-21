@@ -43,9 +43,7 @@ public sealed class ScanEngine
 
         // Materialize the paths up front so progress can report a real total.
         // Only path strings are held here; the parsed data is still processed one file at a time.
-        var dbFiles = Directory.GetFiles(modsRoot, "*_db.bin", SearchOption.AllDirectories);
-        var stageFiles = Directory.GetFiles(modsRoot, "*stage_data.bin", SearchOption.AllDirectories);
-        var files = dbFiles.Concat(stageFiles).Distinct().ToArray();
+        var files = Directory.GetFiles(modsRoot, "*_db.bin", SearchOption.AllDirectories);
         var totalFiles = files.Length;
 
         // Process files in batches to control memory usage
@@ -60,6 +58,11 @@ public sealed class ScanEngine
 
             // Extract mod name from path (first directory in the relative path)
             var modName = ExtractFirstSegment(rel);
+
+            // A mod ships the same database once per localisation. Counting every
+            // language copy multiplies one clash into eight, so keep only the base one.
+            if (IsLocalisedCopy(rel))
+                continue;
 
             // Skip if mod is in ignored list
             if (ignoredMods != null && ignoredMods.Contains(modName, StringComparer.OrdinalIgnoreCase))
@@ -192,7 +195,7 @@ public sealed class ScanEngine
                 var fileNames = GetCpkFileNames(archive);
                 var targetFiles = new[] { "obj_db.bin", "mdata_obj_db.bin", "tex_db.bin", "mdata_tex_db.bin",
                     "spr_db.bin", "mdata_spr_db.bin", "aet_db.bin", "mdata_aet_db.bin",
-                    "stage_data.bin", "mdata_stage_data.bin", "bone_data.bin", "mdata_bone_data.bin" };
+                    "bone_data.bin", "mdata_bone_data.bin" };
 
                 int parsedCount = 0;
                 foreach (var internalPath in fileNames)
@@ -248,6 +251,25 @@ public sealed class ScanEngine
                     disposable.Dispose();
             }
         }
+    }
+
+    /// <summary>
+    /// True when the path sits under a localisation-specific rom folder
+    /// (rom_steam_en, rom_switch_tw, ...) or a lang2 directory.
+    /// </summary>
+    private static bool IsLocalisedCopy(string relativePath)
+    {
+        if (relativePath.Contains("lang2", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        foreach (var part in relativePath.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part.StartsWith("rom_steam_", StringComparison.OrdinalIgnoreCase) ||
+                part.StartsWith("rom_switch_", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
     }
 
     private bool ShouldSkipPath(string internalPath)
@@ -408,7 +430,6 @@ public sealed class ScanEngine
                 AddUsages(DbIdType.Object, entry.Ids.ObjectIds, modName, entry.RelativePath);
                 AddUsages(DbIdType.Texture, entry.Ids.TextureIds, modName, entry.RelativePath);
                 AddUsages(DbIdType.Sprite, entry.Ids.SpriteIds, modName, entry.RelativePath);
-                AddUsages(DbIdType.Stage, entry.Ids.StageIds, modName, entry.RelativePath);
                 AddUsages(DbIdType.Aet, entry.Ids.AetIds, modName, entry.RelativePath);
             }
         }
@@ -424,7 +445,6 @@ public sealed class ScanEngine
                 AddUsages(DbIdType.Object, ids.ObjectIds, BaseGameName, relativePath);
                 AddUsages(DbIdType.Texture, ids.TextureIds, BaseGameName, relativePath);
                 AddUsages(DbIdType.Sprite, ids.SpriteIds, BaseGameName, relativePath);
-                AddUsages(DbIdType.Stage, ids.StageIds, BaseGameName, relativePath);
                 AddUsages(DbIdType.Aet, ids.AetIds, BaseGameName, relativePath);
             }
         }
