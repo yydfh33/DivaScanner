@@ -6,19 +6,26 @@ public sealed class RepairEngine
 {
     private readonly DbParser _parser = new();
 
+    private static List<int> IdList(InventoryEntry entry, DbIdType type)
+    {
+        return type switch
+        {
+            DbIdType.ObjectSet => entry.Ids.ObjectSetIds,
+            DbIdType.Object => entry.Ids.ObjectIds,
+            DbIdType.Texture => entry.Ids.TextureIds,
+            DbIdType.Sprite => entry.Ids.SpriteIds,
+            DbIdType.Stage => entry.Ids.StageIds,
+            DbIdType.Aet => entry.Ids.AetIds,
+            _ => new List<int>()
+        };
+    }
+
     public int FindFreeId(IEnumerable<InventoryEntry> entries, DbIdType type)
     {
         var used = new HashSet<int>();
         foreach (var entry in entries)
         {
-            var ids = type switch
-            {
-                DbIdType.ObjectSet => entry.Ids.ObjectSetIds,
-                DbIdType.Object => entry.Ids.ObjectIds,
-                DbIdType.Texture => entry.Ids.TextureIds,
-                DbIdType.Sprite => entry.Ids.SpriteIds,
-                _ => new List<int>()
-            };
+            var ids = IdList(entry, type);
             foreach (var id in ids)
                 used.Add(id);
         }
@@ -32,11 +39,23 @@ public sealed class RepairEngine
     public void Repair(string modsRoot, ConflictItem conflict, ConflictParty target, InventoryFile inventory)
     {
         var fullPath = Path.Combine(modsRoot, target.RelativePath);
-        var backupPath = GetBackupPath(fullPath);
-        File.Copy(fullPath, backupPath, overwrite: false);
+        EnsureBackup(fullPath);
 
         var newId = FindFreeId(inventory.Entries, conflict.Type);
         _parser.ReplaceIdAndSave(fullPath, conflict.Type, conflict.Id, newId);
+
+        // Write back to inventory: update the Id in the inventory entry
+        var entry = inventory.Entries.FirstOrDefault(e =>
+            string.Equals(e.RelativePath, target.RelativePath, StringComparison.OrdinalIgnoreCase));
+        if (entry != null)
+        {
+            var idList = IdList(entry, conflict.Type);
+            if (idList.Contains(conflict.Id))
+            {
+                idList.Remove(conflict.Id);
+                idList.Add(newId);
+            }
+        }
 
         File.AppendAllLines(Path.Combine(modsRoot, "repair_history.log"), new[]
         {
@@ -46,22 +65,31 @@ public sealed class RepairEngine
 
     public void RepairModConflicts(string modsRoot, string modName, List<ConflictDetail> conflicts, InventoryFile inventory)
     {
+        var seen = new HashSet<(string, DbIdType, int)>();
         foreach (var detail in conflicts)
         {
-            var targetPath = detail.OpponentModPath;
-            var parts = targetPath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var actualModName = parts.Length > 0 ? parts[0] : "Unknown";
+            // Same (file, type, id) can appear once per opponent; repair it only once
+            if (!seen.Add((detail.SelfRelativePath, detail.Type, detail.Id))) continue;
 
-            // Only repair files belonging to the specified mod
-            if (!string.Equals(actualModName, modName, StringComparison.OrdinalIgnoreCase))
-                continue;
-
+            var targetPath = detail.SelfRelativePath;
             var fullPath = Path.Combine(modsRoot, targetPath);
-            var backupPath = GetBackupPath(fullPath);
-            File.Copy(fullPath, backupPath, overwrite: false);
+            EnsureBackup(fullPath);
 
             var newId = FindFreeId(inventory.Entries, detail.Type);
             _parser.ReplaceIdAndSave(fullPath, detail.Type, detail.Id, newId);
+
+            // Write back to inventory: update the Id in the inventory entry
+            var entry = inventory.Entries.FirstOrDefault(e =>
+                string.Equals(e.RelativePath, targetPath, StringComparison.OrdinalIgnoreCase));
+            if (entry != null)
+            {
+                var idList = IdList(entry, detail.Type);
+                if (idList.Contains(detail.Id))
+                {
+                    idList.Remove(detail.Id);
+                    idList.Add(newId);
+                }
+            }
 
             File.AppendAllLines(Path.Combine(modsRoot, "repair_history.log"), new[]
             {
@@ -87,6 +115,8 @@ public sealed class RepairEngine
                 sb.AppendLine($"    ObjectIds: {e.Ids.ObjectIds.Count}");
                 sb.AppendLine($"    TextureIds: {e.Ids.TextureIds.Count}");
                 sb.AppendLine($"    SpriteIds: {e.Ids.SpriteIds.Count}");
+                sb.AppendLine($"    StageIds: {e.Ids.StageIds.Count}");
+                sb.AppendLine($"    AetIds: {e.Ids.AetIds.Count}");
                 if (!string.IsNullOrWhiteSpace(e.ParseError))
                     sb.AppendLine($"    Error: {e.ParseError}");
             }
@@ -104,11 +134,13 @@ public sealed class RepairEngine
         File.WriteAllText(Path.Combine(modsRoot, "mod_id_report.txt"), sb.ToString(), Encoding.UTF8);
     }
 
-    private static string GetBackupPath(string filePath)
+    /// <summary>
+    /// Back up the file only once; the .bak keeps the state before any repair.
+    /// </summary>
+    private static void EnsureBackup(string fullPath)
     {
-        var directBak = filePath + ".bak";
-        if (!File.Exists(directBak))
-            return directBak;
-        return $"{filePath}.bak.{DateTime.Now:yyyyMMdd-HHmmss}";
+        var backupPath = fullPath + ".bak";
+        if (!File.Exists(backupPath))
+            File.Copy(fullPath, backupPath, overwrite: false);
     }
 }
