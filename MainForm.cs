@@ -18,6 +18,21 @@ public sealed class MainForm : Form
 
     private static bool IsChecked(TreeNode node) => node.StateImageIndex == StateChecked;
 
+    // Ignored rows get an orange bar on the left instead of relying on grey text,
+    // which is already used for disabled mods.
+    private static readonly Color IgnoredBarColor = Color.FromArgb(230, 145, 56);
+
+    // Muted tints so the row stays readable; each conflict type gets its own.
+    private static Color TypeColorOf(DbIdType type) => type switch
+    {
+        DbIdType.ObjectSet => Color.FromArgb(232, 240, 254),   // blue
+        DbIdType.Object    => Color.FromArgb(226, 245, 240),   // teal
+        DbIdType.Texture   => Color.FromArgb(232, 245, 233),   // green
+        DbIdType.Sprite    => Color.FromArgb(243, 235, 250),   // purple
+        DbIdType.Aet       => Color.FromArgb(255, 243, 224),   // amber
+        _ => Color.Transparent
+    };
+
     /// <summary>
     /// Selection state lives here rather than on TreeNode.StateImageIndex, which would
     /// vanish when a branch is collapsed under lazy loading. Keys are (ModName, Type, Id).
@@ -116,6 +131,10 @@ public sealed class MainForm : Form
     private static readonly string s_logPath =
         Path.Combine(AppContext.BaseDirectory, "divascanner.log");
 
+    // Remembers the last mods folder so it does not have to be picked every launch
+    private static readonly string s_settingsPath =
+        Path.Combine(AppContext.BaseDirectory, "divascanner.settings");
+
     // Cached counts so a checkbox click does not rescan the whole tree
     private int _checkedCount;
     private int _lastProgressPercent = -1;
@@ -207,6 +226,8 @@ public sealed class MainForm : Form
         _modTree.NodeMouseClick += ModTree_NodeMouseClick;
         _modTree.KeyDown += ModTree_KeyDown;
         _modTree.BeforeExpand += ModTree_BeforeExpand;
+        _modTree.DrawMode = TreeViewDrawMode.OwnerDrawText;
+        _modTree.DrawNode += ModTree_DrawNode;
         BuildStateImages();
         _modTree.ContextMenuStrip = _treeContextMenu;
         _treeContextMenu.Opening += TreeContextMenu_Opening;
@@ -304,6 +325,7 @@ public sealed class MainForm : Form
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
+        LoadSettings();
         ApplySplitterLayout();
         ApplyDetailLabelWidth();
     }
@@ -347,13 +369,39 @@ public sealed class MainForm : Form
         _detailStats.MaximumSize = new Size(width, 0);
     }
 
+    /// <summary>
+    /// Restore the previously selected mods folder from settings file.
+    /// </summary>
+    private void LoadSettings()
+    {
+        try
+        {
+            if (!File.Exists(s_settingsPath)) return;
+            var path = File.ReadAllText(s_settingsPath).Trim();
+            if (Directory.Exists(path)) _modsPathTextBox.Text = path;
+        }
+        catch { /* a missing or unreadable setting is not an error */ }
+    }
+
+    /// <summary>
+    /// Save the current mods folder path to settings file.
+    /// </summary>
+    private void SaveSettings()
+    {
+        try { File.WriteAllText(s_settingsPath, _modsPathTextBox.Text); }
+        catch { }
+    }
+
     // ==================== Button handlers ====================
 
     private void SelectButton_Click(object? sender, EventArgs e)
     {
         using var dlg = new FolderBrowserDialog();
         if (dlg.ShowDialog(this) == DialogResult.OK)
+        {
             _modsPathTextBox.Text = dlg.SelectedPath;
+            SaveSettings();
+        }
     }
 
     private async void ScanButton_Click(object? sender, EventArgs e)
@@ -483,10 +531,35 @@ public sealed class MainForm : Form
             var prefix = "";
             if (modIgnored) prefix += $"{L.T(_currentLang, "IgnoredTag")} ";
             if (modDisabled) prefix += $"{L.T(_currentLang, "DisabledTag")} ";
+
+            // Break the count down per type, so a collapsed row still says what
+            // kind of IDs are involved rather than just how many.
+            var typeCounts = conflicts
+                .GroupBy(d => d.Type)
+                .OrderByDescending(g => g.Select(d => d.Id).Distinct().Count())
+                .Select(g => $"{g.Key} {g.Select(d => d.Id).Distinct().Count()}");
+            var breakdown = string.Join(", ", typeCounts);
+
+            // Whether every visible conflict here is ignored, worked out once now:
+            // the draw handler runs on every repaint and must stay cheap.
+            var allIgnored = modIgnored;
+            if (!allIgnored && ignoredSet.Count > 0)
+            {
+                int ign = 0, vis = 0;
+                foreach (var d in conflicts)
+                {
+                    var isIgn = ignoredSet.Contains(IgnoredConflictKey(modName, d.Type.ToString(), d.Id));
+                    if (isIgn && !showIgnored) continue;
+                    vis++;
+                    if (isIgn) ign++;
+                }
+                allIgnored = vis > 0 && vis == ign;
+            }
+
             var modNode = new TreeNode(
-                $"{modName}  {prefix}({idCount} {L.T(_currentLang, "IdCountSuffix")} / {oppCount} {L.T(_currentLang, "OpponentCountSuffix")})");
-            modNode.Tag = $"Mod|{modName}|{idCount}";
-            if (modIgnored || modDisabled) modNode.ForeColor = Color.Gray;
+                $"{modName}  {prefix}({breakdown} / {oppCount} {L.T(_currentLang, "OpponentCountSuffix")})");
+            modNode.Tag = $"Mod|{modName}|{idCount}|{(allIgnored ? "1" : "0")}";
+            if (modDisabled) modNode.ForeColor = Color.Gray;
 
             // Add a placeholder node so the expand arrow is visible
             modNode.Nodes.Add(new TreeNode("...") { Tag = TagPlaceholder });
@@ -553,11 +626,13 @@ public sealed class MainForm : Form
                     : string.Join(", ", detail.Opponents.Take(3).Select(o => o.ModName))
                       + $" +{detail.Opponents.Count - 3}";
 
+                // The type must be shown: the same number means different things
+                // for a texture and an object set.
                 var kid = new TreeNode(
-                    $"{(ci ? ignoredTag : "")}ID:{detail.Id}  ⇄  {oppText}");
+                    $"{(ci ? ignoredTag : "")}{detail.Type} #{detail.Id}  ⇄  {oppText}");
                 kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
-                if (ci) kid.ForeColor = Color.Gray;
-                kid.StateImageIndex = ci || IsKeyChecked(kid) ? StateChecked : StateUnchecked;
+                kid.BackColor = TypeColorOf(detail.Type);
+                kid.StateImageIndex = IsKeyChecked(kid) ? StateChecked : StateUnchecked;
                 kids.Add(kid);
             }
 
@@ -673,10 +748,17 @@ public sealed class MainForm : Form
                     ? $"{L.T(_currentLang, "BaseGameParty")}  ({L.T(_currentLang, "BaseGameNotRepairable")})"
                     : $"{(ignored ? L.T(_currentLang, "IgnoredTag") + " " : "")}{party.ModName}";
 
+                // The opponent field must name a real other party: "repair opponent"
+                // resolves its target from it, and hardcoding the base game here
+                // pointed every row at vanilla data.
+                var opponent = conflict.Parties.FirstOrDefault(p =>
+                    !string.Equals(p.ModName, party.ModName, StringComparison.OrdinalIgnoreCase));
+
                 var kid = new TreeNode(label);
-                kid.Tag = $"{TagConflict}|{party.ModName}|{conflict.Type}|{conflict.Id}|{ScanEngine.BaseGameName}|{party.RelativePath}|{(ignored ? "1" : "0")}";
-                if (ignored || isBase) kid.ForeColor = Color.Gray;
-                kid.StateImageIndex = ignored || IsKeyChecked(kid) ? StateChecked : StateUnchecked;
+                kid.Tag = $"{TagConflict}|{party.ModName}|{conflict.Type}|{conflict.Id}|{opponent?.ModName ?? ""}|{opponent?.RelativePath ?? ""}|{(ignored ? "1" : "0")}";
+                if (isBase) kid.ForeColor = Color.Gray;
+                kid.BackColor = TypeColorOf(conflict.Type);
+                kid.StateImageIndex = IsKeyChecked(kid) ? StateChecked : StateUnchecked;
                 kids.Add(kid);
             }
 
@@ -837,6 +919,45 @@ public sealed class MainForm : Form
         _modTree.StateImageList = list;
     }
 
+    /// <summary>
+    /// Check if a node should be marked as ignored: either the whole mod is ignored,
+    /// or all conflicts visible in that node are individually ignored.
+    /// Placeholder nodes are never ignored.
+    /// </summary>
+    /// <summary>
+    /// Whether a row should carry the ignored marker. Both node kinds cache the
+    /// answer in their tag, so this stays cheap enough for the paint path.
+    /// </summary>
+    private static bool IsNodeIgnored(TreeNode node)
+    {
+        var tags = ParseNodeTag(node);
+        if (tags.Length == 0 || tags[0] == TagPlaceholder) return false;
+
+        if (tags[0] == TagMod) return tags.Length > 3 && tags[3] == "1";
+        if (tags[0] == TagConflict) return tags.Length > 6 && tags[6] == "1";
+        return false;
+    }
+
+    /// <summary>
+    /// Custom drawing for ignored rows: orange bar on the left instead of grey text.
+    /// System still draws text, checkboxes, and expand arrows.
+    /// </summary>
+    private void ModTree_DrawNode(object? sender, DrawTreeNodeEventArgs e)
+    {
+        try
+        {
+            e.DrawDefault = true;   // Let the system draw text/checkbox as usual
+
+            if (e.Node == null || !IsNodeIgnored(e.Node)) return;
+
+            // Draw the marker in the indent area to the left of the node
+            var barX = Math.Max(0, e.Node.Bounds.Left - 6);
+            using var brush = new SolidBrush(IgnoredBarColor);
+            e.Graphics.FillRectangle(brush, barX, e.Node.Bounds.Top + 1, 3, e.Node.Bounds.Height - 2);
+        }
+        catch { /* drawing must never throw */ }
+    }
+
     private void ModTree_AfterSelect(object? sender, TreeViewEventArgs e)
     {
         try
@@ -995,8 +1116,7 @@ public sealed class MainForm : Form
                     if (ctags.FirstOrDefault() == TagPlaceholder) continue;
                     if (ctags.Length >= 4 && ctags[0] == TagConflict)
                     {
-                        var ci = ctags.Length > 6 && ctags[6] == "1";
-                        child.StateImageIndex = ci || IsKeyChecked(child) ? StateChecked : StateUnchecked;
+                        child.StateImageIndex = IsKeyChecked(child) ? StateChecked : StateUnchecked;
                     }
                 }
 
@@ -1020,8 +1140,7 @@ public sealed class MainForm : Form
                 else
                     _checkedKeys.Add(key.Value);
 
-                var ci = tags.Length > 6 && tags[6] == "1";
-                node.StateImageIndex = ci || IsKeyChecked(node) ? StateChecked : StateUnchecked;
+                node.StateImageIndex = IsKeyChecked(node) ? StateChecked : StateUnchecked;
 
                 // Keep sibling nodes with same (type, id) in sync within the same parent
                 var type = tags[2];
@@ -1039,8 +1158,7 @@ public sealed class MainForm : Form
                                 _checkedKeys.Add(sibKey.Value);
                             else
                                 _checkedKeys.Remove(sibKey.Value);
-                            var sibCi = ct.Length > 6 && ct[6] == "1";
-                            sibling.StateImageIndex = sibCi || IsKeyChecked(sibling) ? StateChecked : StateUnchecked;
+                            sibling.StateImageIndex = IsKeyChecked(sibling) ? StateChecked : StateUnchecked;
                         }
                     }
                 }
