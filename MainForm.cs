@@ -1042,10 +1042,11 @@ public sealed class MainForm : Form
             var inventory = _currentResult.Inventory;
             // await rather than ContinueWith, so a failure surfaces instead of
             // being swallowed and reported as success
-            await Task.Run(() => _repairEngine.RepairModConflicts(root, mn, list, inventory));
+            var records = await Task.Run(() => _repairEngine.RepairModConflicts(root, mn, list, inventory));
 
             AppendLog($"[REPAIR] Mod '{mn}' 全部冲突已修复");
             _progressLabel.Text = L.T(_currentLang, "RepairDone");
+            ShowRepairSummary(records);
             ScanButton_Click(null, EventArgs.Empty);
         }
         catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), L.T(_currentLang, "RepairFailed")); }
@@ -1111,8 +1112,9 @@ public sealed class MainForm : Form
 
         try
         {
-            await Task.Run(() => _repairEngine.Repair(_modsPathTextBox.Text, conflict, tgt, _currentResult.Inventory));
+            var record = await Task.Run(() => _repairEngine.Repair(_modsPathTextBox.Text, conflict, tgt, _currentResult.Inventory));
             AppendLog($"[REPAIR] {typ}#{id} in {tgtMod}");
+            ShowRepairSummary(new[] { record });
             ScanButton_Click(null, EventArgs.Empty);
         }
         catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), L.T(_currentLang, "RepairFailed")); }
@@ -1134,6 +1136,41 @@ public sealed class MainForm : Form
         if (t[0] != TagConflict || t.Length < 7) return;
         AppendLog($"[RESTORE] {t[2]}#{t[3]}");
         ApplyIgnoreChange(new[] { IgnoredConflictKey(t[1], t[2], int.Parse(t[3])) }, false);
+    }
+
+    /// <summary>
+    /// Shows what a repair actually changed. Without this the only trace is a log
+    /// line in a scrolling pane, which reads as "nothing happened".
+    /// </summary>
+    private void ShowRepairSummary(IReadOnlyList<RepairRecord> records)
+    {
+        if (records.Count == 0)
+        {
+            MessageBox.Show(this, L.T(_currentLang, "RepairNothingDone"),
+                L.T(_currentLang, "RepairSummaryTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        const int maxLines = 20;
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(string.Format(L.T(_currentLang, "RepairSummaryHeader"), records.Count));
+        sb.AppendLine();
+
+        foreach (var r in records.Take(maxLines))
+        {
+            sb.AppendLine($"{r.ModName}");
+            sb.AppendLine($"    {r.Type} #{r.OldId} → #{r.NewId}");
+            sb.AppendLine($"    {r.RelativePath}");
+        }
+
+        if (records.Count > maxLines)
+            sb.AppendLine(string.Format(L.T(_currentLang, "RepairSummaryMore"), records.Count - maxLines));
+
+        sb.AppendLine();
+        sb.AppendLine(L.T(_currentLang, "RepairSummaryBackup"));
+
+        MessageBox.Show(this, sb.ToString(), L.T(_currentLang, "RepairSummaryTitle"),
+            MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     // ==================== Batch operations ====================
@@ -1185,6 +1222,9 @@ public sealed class MainForm : Form
         var conflicts = GetCheckedConflicts();
         if (conflicts.Count == 0) return;
 
+        // Declared outside the try so a mid-batch failure can still report what landed
+        var records = new List<RepairRecord>();
+
         SetBusy(true, string.Format(L.T(_currentLang, "BatchRepairing"), conflicts.Count));
         try
         {
@@ -1202,15 +1242,29 @@ public sealed class MainForm : Form
                     var tgt = conflict?.Parties.FirstOrDefault(p => string.Equals(p.ModName, modName, StringComparison.OrdinalIgnoreCase));
                     if (conflict == null || tgt == null) continue;
 
-                    _repairEngine.Repair(root, conflict, tgt, inventory);
+                    var record = _repairEngine.Repair(root, conflict, tgt, inventory);
+                    records.Add(record);
                     AppendLog($"[REPAIR] {type}#{id} in {modName}");
                     UpdateProgress(i + 1, conflicts.Count);
                 }
             });
 
+            ShowRepairSummary(records);
             ScanButton_Click(null, EventArgs.Empty);
         }
-        catch (Exception ex) { AppendLog($"[ERROR] {ex.Message}"); MessageBox.Show(this, ex.ToString(), L.T(_currentLang, "BatchRepairFailed")); }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] {ex.Message}");
+            MessageBox.Show(this, ex.ToString(), L.T(_currentLang, "BatchRepairFailed"));
+
+            // Files repaired before the failure are already changed on disk;
+            // report them rather than leaving the user thinking nothing happened.
+            if (records.Count > 0)
+            {
+                ShowRepairSummary(records);
+                ScanButton_Click(null, EventArgs.Empty);
+            }
+        }
         finally { SetBusy(false); }
     }
 

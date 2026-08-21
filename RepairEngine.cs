@@ -2,6 +2,15 @@ using System.Text;
 
 namespace DivaScanner.WinForms;
 
+/// <summary>One completed ID replacement, for reporting back to the user.</summary>
+public sealed record RepairRecord(
+    string ModName,
+    string RelativePath,
+    DbIdType Type,
+    int OldId,
+    int NewId,
+    string BackupPath);
+
 public sealed class RepairEngine
 {
     private readonly DbParser _parser = new();
@@ -54,10 +63,10 @@ public sealed class RepairEngine
         return candidate;
     }
 
-    public void Repair(string modsRoot, ConflictItem conflict, ConflictParty target, InventoryFile inventory)
+    public RepairRecord Repair(string modsRoot, ConflictItem conflict, ConflictParty target, InventoryFile inventory)
     {
         var fullPath = Path.Combine(modsRoot, target.RelativePath);
-        EnsureBackup(fullPath);
+        var backupPath = EnsureBackup(fullPath);
 
         var newId = FindFreeId(inventory.Entries, conflict.Type, inventory.BaseGameIds);
         _parser.ReplaceIdAndSave(fullPath, conflict.Type, conflict.Id, newId);
@@ -79,10 +88,13 @@ public sealed class RepairEngine
         {
             $"UTC={DateTime.UtcNow:O} | Type={conflict.Type} | OldId={conflict.Id} | NewId={newId} | Mod={target.ModName} | File={target.RelativePath} | Status=OK"
         });
+
+        return new RepairRecord(target.ModName, target.RelativePath, conflict.Type, conflict.Id, newId, backupPath);
     }
 
-    public void RepairModConflicts(string modsRoot, string modName, List<ConflictDetail> conflicts, InventoryFile inventory)
+    public List<RepairRecord> RepairModConflicts(string modsRoot, string modName, List<ConflictDetail> conflicts, InventoryFile inventory)
     {
+        var records = new List<RepairRecord>();
         var seen = new HashSet<(string, DbIdType, int)>();
         foreach (var detail in conflicts)
         {
@@ -91,7 +103,7 @@ public sealed class RepairEngine
 
             var targetPath = detail.SelfRelativePath;
             var fullPath = Path.Combine(modsRoot, targetPath);
-            EnsureBackup(fullPath);
+            var backupPath = EnsureBackup(fullPath);
 
             var newId = FindFreeId(inventory.Entries, detail.Type, inventory.BaseGameIds);
             _parser.ReplaceIdAndSave(fullPath, detail.Type, detail.Id, newId);
@@ -113,7 +125,11 @@ public sealed class RepairEngine
             {
                 $"UTC={DateTime.UtcNow:O} | Type={detail.Type} | OldId={detail.Id} | NewId={newId} | Mod={modName} | File={targetPath} | Status=OK"
             });
+
+            records.Add(new RepairRecord(modName, targetPath, detail.Type, detail.Id, newId, backupPath));
         }
+
+        return records;
     }
 
     public void WriteReport(string modsRoot, InventoryFile inventory)
@@ -153,11 +169,13 @@ public sealed class RepairEngine
 
     /// <summary>
     /// Back up the file only once; the .bak keeps the state before any repair.
+    /// Returns the path to the backup file.
     /// </summary>
-    private static void EnsureBackup(string fullPath)
+    private static string EnsureBackup(string fullPath)
     {
         var backupPath = fullPath + ".bak";
         if (!File.Exists(backupPath))
             File.Copy(fullPath, backupPath, overwrite: false);
+        return backupPath;
     }
 }
