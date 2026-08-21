@@ -12,3 +12,10 @@ obj/
 
 ## Publish artifacts
 publish-latest/
+
+## Skills / agent tooling
+.agents/
+skills-lock.json
+
+## Release packages
+*.zip
