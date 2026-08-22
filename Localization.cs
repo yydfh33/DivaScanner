@@ -762,6 +762,22 @@ public static class L
         (UiLanguage.EsEs, "OpenLogFile") => "Abrir registro",
         (UiLanguage.ItIt, "OpenLogFile") => "Apri registro",
         (_, "OpenLogFile") => "打开日志文件",
+        (UiLanguage.EnUs, "ColModName") => "Mod Name",
+        (UiLanguage.JaJp, "ColModName") => "Mod 名",
+        (UiLanguage.KoKr, "ColModName") => "Mod 이름",
+        (UiLanguage.ZhTw, "ColModName") => "Mod 名稱",
+        (UiLanguage.FrFr, "ColModName") => "Nom du Mod",
+        (UiLanguage.EsEs, "ColModName") => "Nombre del Mod",
+        (UiLanguage.ItIt, "ColModName") => "Nome Mod",
+        (_, "ColModName") => "Mod 名称",
+        (UiLanguage.EnUs, "ColTotal") => "Total",
+        (UiLanguage.JaJp, "ColTotal") => "合計",
+        (UiLanguage.KoKr, "ColTotal") => "총계",
+        (UiLanguage.ZhTw, "ColTotal") => "總計",
+        (UiLanguage.FrFr, "ColTotal") => "Total",
+        (UiLanguage.EsEs, "ColTotal") => "Total",
+        (UiLanguage.ItIt, "ColTotal") => "Totale",
+        (_, "ColTotal") => "总计",
         _ => key
     };
 }

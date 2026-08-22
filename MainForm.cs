@@ -33,6 +33,21 @@ public sealed class MainForm : Form
         _ => Color.Transparent
     };
 
+    // Severity tint for the total column: clashing with vanilla data is the worst case.
+    private static Color SeverityColorOf(bool hitsBaseGame, int total) =>
+        hitsBaseGame ? Color.FromArgb(255, 205, 210) :      // red
+        total >= 100 ? Color.FromArgb(255, 224, 178) :      // orange
+        total >= 10  ? Color.FromArgb(255, 249, 196) :      // yellow
+                       Color.Transparent;
+
+    // Column layout, measured from the right edge so the tree can be resized.
+    private const int ColWidth = 62;
+    private const int TotalColWidth = 70;
+    private static readonly DbIdType[] ColumnTypes = new[]
+    {
+        DbIdType.ObjectSet, DbIdType.Object, DbIdType.Texture, DbIdType.Sprite, DbIdType.Aet
+    };
+
     /// <summary>
     /// Selection state lives here rather than on TreeNode.StateImageIndex, which would
     /// vanish when a branch is collapsed under lazy loading. Keys are (ModName, Type, Id).
@@ -82,6 +97,7 @@ public sealed class MainForm : Form
     private readonly SplitContainer _mainSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
     private readonly SplitContainer _treeSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
     private readonly TreeView _modTree = new() { Dock = DockStyle.Fill, ShowNodeToolTips = true, CheckBoxes = false };
+    private readonly Panel _columnHeader = new() { Dock = DockStyle.Top, Height = 26 };
     private readonly Panel _detailPanel = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
     private readonly FlowLayoutPanel _detailLayout = new()
     {
@@ -145,6 +161,13 @@ public sealed class MainForm : Form
     // Mods disabled via config.toml; shown greyed out with a [Disabled] tag
     private HashSet<string> _disabledMods = new(StringComparer.OrdinalIgnoreCase);
 
+    // Multi-select support: Ctrl+click to toggle, Shift+click to range select
+    private readonly List<TreeNode> _selectedRows = new();
+    private TreeNode? _anchorRow;
+
+    // Column data cache for high-performance drawing
+    private readonly Dictionary<string, RowStats> _rowStats = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Mod list ordering; index matches the entries of _sortCombo.</summary>
     private enum SortMode
     {
@@ -159,6 +182,18 @@ public sealed class MainForm : Form
         public LangItem(UiLanguage lang) => Lang = lang;
         public UiLanguage Lang { get; }
         public override string ToString() => L.DisplayName(Lang);
+    }
+
+    /// <summary>
+    /// Per-row column values, computed once when the tree is built: the paint path
+    /// must not walk the conflict list for performance.
+    /// </summary>
+    private sealed class RowStats
+    {
+        public int[] TypeCounts = new int[5];    // One count per DbIdType (0-4)
+        public int Total;
+        public bool HitsBaseGame;
+        public bool Ignored;
     }
 
     // Tag helpers
@@ -223,7 +258,7 @@ public sealed class MainForm : Form
 
         // ============ TreeView ============
         _modTree.AfterSelect += ModTree_AfterSelect;
-        _modTree.NodeMouseClick += ModTree_NodeMouseClick;
+        _modTree.MouseDown += ModTree_MouseDown;
         _modTree.KeyDown += ModTree_KeyDown;
         _modTree.BeforeExpand += ModTree_BeforeExpand;
         _modTree.DrawMode = TreeViewDrawMode.OwnerDrawText;
@@ -251,6 +286,9 @@ public sealed class MainForm : Form
 
         // ============ Splits ============
         _treeSplit.Panel1.Controls.Add(_modTree);
+        _treeSplit.Panel1.Controls.Add(_columnHeader);
+        _columnHeader.Paint += ColumnHeader_Paint;
+        _modTree.Resize += (_, _) => _columnHeader.Invalidate();
         _treeSplit.Panel2.Controls.Add(_detailPanel);
         _mainSplit.Panel1.Controls.Add(_treeSplit);
         _logHeader.Controls.Add(_logLabel);
@@ -482,6 +520,9 @@ public sealed class MainForm : Form
             try
             {
                 _modTree.Nodes.Clear();
+                _rowStats.Clear();
+                _selectedRows.Clear();
+                _anchorRow = null;
 
                 if (_viewByIdRadio.Checked)
                     PopulateByIdView();
@@ -521,7 +562,8 @@ public sealed class MainForm : Form
             var conflicts = kvp.Details;
             var modIgnored = ignoredSet.Contains(IgnoredModKey(modName));
 
-            if (modIgnored && !showIgnored) continue;
+            // An ignored mod stays listed, marked by the orange bar. Hiding it would
+            // remove the only way to select it, and with it the only way to restore it.
             if (conflicts.Count == 0) continue;
 
             var idCount = kvp.IdCount;
@@ -590,6 +632,35 @@ public sealed class MainForm : Form
             else
                 modNode.StateImageIndex = StateMixed;
 
+            // Cache per-type conflict counts for high-performance drawing.
+            // This must be done once per mod so ModTree_DrawNode doesn't have to walk conflict lists.
+            var stats = new RowStats { Ignored = modIgnored };
+            var baseGameIds = _currentResult.Inventory.BaseGameIds;
+            var countedIds = new HashSet<(DbIdType, int)>();
+
+            foreach (var detail in conflicts)
+            {
+                var isIgnored = modIgnored || ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id));
+                if (isIgnored && !showIgnored) continue;
+
+                // Count each unique (Type, Id) pair only once
+                if (countedIds.Add((detail.Type, detail.Id)))
+                {
+                    int typeIndex = (int)detail.Type;
+                    if (typeIndex >= 0 && typeIndex < stats.TypeCounts.Length)
+                        stats.TypeCounts[typeIndex]++;
+
+                    if (baseGameIds.TryGetValue(detail.Type, out var baseIds) && baseIds.Contains(detail.Id))
+                        stats.HitsBaseGame = true;
+                }
+            }
+
+            // Compute total from type counts
+            for (int i = 0; i < stats.TypeCounts.Length; i++)
+                stats.Total += stats.TypeCounts[i];
+
+            _rowStats[modName] = stats;
+
             if (modNode.Nodes.Count > 0)
                 built.Add(modNode);
         }
@@ -631,7 +702,6 @@ public sealed class MainForm : Form
                 var kid = new TreeNode(
                     $"{(ci ? ignoredTag : "")}{detail.Type} #{detail.Id}  ⇄  {oppText}");
                 kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
-                kid.BackColor = TypeColorOf(detail.Type);
                 kid.StateImageIndex = IsKeyChecked(kid) ? StateChecked : StateUnchecked;
                 kids.Add(kid);
             }
@@ -757,7 +827,6 @@ public sealed class MainForm : Form
                 var kid = new TreeNode(label);
                 kid.Tag = $"{TagConflict}|{party.ModName}|{conflict.Type}|{conflict.Id}|{opponent?.ModName ?? ""}|{opponent?.RelativePath ?? ""}|{(ignored ? "1" : "0")}";
                 if (isBase) kid.ForeColor = Color.Gray;
-                kid.BackColor = TypeColorOf(conflict.Type);
                 kid.StateImageIndex = IsKeyChecked(kid) ? StateChecked : StateUnchecked;
                 kids.Add(kid);
             }
@@ -850,7 +919,16 @@ public sealed class MainForm : Form
                 break;
         }
 
-        return list;
+        // Ignored mods sink to the bottom: still reachable for restoring, but out
+        // of the way of the conflicts that still need attention.
+        var ignoredRank = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var m in list)
+            ignoredRank[m.Name] = ignoredSet.Contains(IgnoredModKey(m.Name));
+
+        var ordered = new List<ModStats>(list.Count);
+        foreach (var m in list) if (!ignoredRank[m.Name]) ordered.Add(m);
+        foreach (var m in list) if (ignoredRank[m.Name]) ordered.Add(m);
+        return ordered;
     }
 
     private static List<ConflictDetail> VisibleDetails(string modName, List<ConflictDetail> details,
@@ -939,21 +1017,130 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// Custom drawing for ignored rows: orange bar on the left instead of grey text.
-    /// System still draws text, checkboxes, and expand arrows.
+    /// Custom drawing for all rows: background, checkbox, expand arrow, text, and columns.
+    /// Must not walk conflict lists (performance critical).
     /// </summary>
+    /// <summary>
+    /// Column captions for the tree below. Uses the same geometry as ModTree_DrawNode
+    /// so the headings stay above their columns as the window is resized.
+    /// </summary>
+    private void ColumnHeader_Paint(object? sender, PaintEventArgs e)
+    {
+        try
+        {
+            e.Graphics.Clear(SystemColors.Control);
+
+            int colsWidth = ColumnTypes.Length * ColWidth + TotalColWidth;
+            int colX = Math.Max(120, _modTree.Width - colsWidth - 8);
+            int y = (_columnHeader.Height - 16) / 2;
+
+            using var headerFont = new Font(Font.FontFamily, Font.Size - 0.5f, FontStyle.Bold);
+            TextRenderer.DrawText(e.Graphics, L.T(_currentLang, "ColModName"), headerFont,
+                new Rectangle(4, y, colX - 8, 16), SystemColors.ControlText,
+                TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+
+            for (int i = 0; i < ColumnTypes.Length; i++)
+            {
+                int colLeft = colX + (ColumnTypes.Length - 1 - i) * ColWidth;
+                if (colLeft < 0 || colLeft > _columnHeader.Width) continue;
+
+                TextRenderer.DrawText(e.Graphics, ColumnTypes[i].ToString(), headerFont,
+                    new Rectangle(colLeft, y, ColWidth - 2, 16), SystemColors.ControlText,
+                    TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
+            }
+
+            int totalLeft = colX + ColumnTypes.Length * ColWidth;
+            if (totalLeft < _columnHeader.Width)
+            {
+                TextRenderer.DrawText(e.Graphics, L.T(_currentLang, "ColTotal"), headerFont,
+                    new Rectangle(totalLeft, y, TotalColWidth - 2, 16), SystemColors.ControlText,
+                    TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
+            }
+
+            using var pen = new Pen(SystemColors.ControlDark);
+            e.Graphics.DrawLine(pen, 0, _columnHeader.Height - 1, _columnHeader.Width, _columnHeader.Height - 1);
+        }
+        catch { /* drawing must never throw */ }
+    }
+
     private void ModTree_DrawNode(object? sender, DrawTreeNodeEventArgs e)
     {
         try
         {
-            e.DrawDefault = true;   // Let the system draw text/checkbox as usual
+            // The system draws the row itself; only the column strip on the right
+            // is ours. Hand-drawing the triangle and checkbox made them overlap.
+            e.DrawDefault = true;
 
-            if (e.Node == null || !IsNodeIgnored(e.Node)) return;
+            if (e.Node == null) return;
+            var tags = ParseNodeTag(e.Node);
+            if (tags.Length == 0 || tags[0] != TagMod) return;   // columns only on mod rows
 
-            // Draw the marker in the indent area to the left of the node
-            var barX = Math.Max(0, e.Node.Bounds.Left - 6);
-            using var brush = new SolidBrush(IgnoredBarColor);
-            e.Graphics.FillRectangle(brush, barX, e.Node.Bounds.Top + 1, 3, e.Node.Bounds.Height - 2);
+            DrawModColumns(e, tags[1]);
+        }
+        catch { /* drawing must never throw */ }
+    }
+
+    /// <summary>
+    /// Draw the column strip on the right side of a Mod row. The system already drew
+    /// the row, so we only add the colored number columns at the right.
+    /// OwnerDrawText mode: e.Bounds covers only text area, but e.Graphics clips are not
+    /// limited to it, so we can draw in the full row area using e.Node.Bounds.
+    /// </summary>
+    private void DrawModColumns(DrawTreeNodeEventArgs e, string modName)
+    {
+        try
+        {
+            if (e.Node?.Bounds == null) return;
+
+            int colsWidth = ColumnTypes.Length * ColWidth + TotalColWidth;
+            int colX = Math.Max(120, _modTree.Width - colsWidth - 8);
+
+            // Get cached stats, or use empty defaults if not found
+            var stats = _rowStats.TryGetValue(modName, out var cached)
+                ? cached
+                : new RowStats { Ignored = IsNodeIgnored(e.Node) };
+
+            // Draw type columns
+            for (int i = 0; i < ColumnTypes.Length; i++)
+            {
+                int colNum = stats.TypeCounts[i];
+                int colLeft = colX + (ColumnTypes.Length - 1 - i) * ColWidth;
+
+                // Skip if column is outside visible area
+                if (colLeft < 0 || colLeft > _modTree.Width) continue;
+
+                // Draw background for this column
+                if (colNum > 0)
+                {
+                    var colColor = TypeColorOf(ColumnTypes[i]);
+                    using var colBrush = new SolidBrush(colColor);
+                    e.Graphics.FillRectangle(colBrush, colLeft, e.Node.Bounds.Top, ColWidth - 2, e.Node.Bounds.Height);
+                }
+
+                // Draw the number or dash
+                string numText = colNum > 0 ? colNum.ToString() : "-";
+                var numColor = colNum > 0 ? SystemColors.WindowText : Color.Gray;
+                using var numBrush = new SolidBrush(numColor);
+                e.Graphics.DrawString(numText, _modTree.Font, numBrush, colLeft + 4, e.Node.Bounds.Top + 2);
+            }
+
+            // Draw total column
+            int totalLeft = colX + ColumnTypes.Length * ColWidth;
+            if (totalLeft >= 0 && totalLeft <= _modTree.Width)
+            {
+                if (stats.Total > 0)
+                {
+                    var totalColor = SeverityColorOf(stats.HitsBaseGame, stats.Total);
+                    if (totalColor != Color.Transparent)
+                    {
+                        using var totalBrush = new SolidBrush(totalColor);
+                        e.Graphics.FillRectangle(totalBrush, totalLeft, e.Node.Bounds.Top, TotalColWidth - 2, e.Node.Bounds.Height);
+                    }
+                }
+
+                using var brush = new SolidBrush(SystemColors.WindowText);
+                e.Graphics.DrawString(stats.Total.ToString(), _modTree.Font, brush, totalLeft + 8, e.Node.Bounds.Top + 2);
+            }
         }
         catch { /* drawing must never throw */ }
     }
@@ -981,26 +1168,104 @@ public sealed class MainForm : Form
         }
     }
 
-    private void ModTree_NodeMouseClick(object? sender, TreeNodeMouseClickEventArgs e)
+    private void ModTree_MouseDown(object? sender, MouseEventArgs e)
     {
         try
         {
-            if (e.Node is null) return;
+            // Get the node at the click position
+            var node = _modTree.GetNodeAt(e.Location);
 
-            // Only the state-image strip to the left of the label toggles the node.
-            // HitTest is the primary check; the manual bounds keep it clickable in case
-            // a visual style does not report the StateImage location.
+            // GetNodeAt matches on the row's Y alone, so a click to the right of the
+            // label still resolves to that row. Treat anything past the label (the
+            // column strip included) as empty space rather than a selection.
+            if (node != null && e.X > node.Bounds.Right)
+                node = null;
+
+            if (node == null)
+            {
+                // Clicked on empty space: clear the selection entirely
+                _selectedRows.Clear();
+                _anchorRow = null;
+                _modTree.SelectedNode = null;
+                _modTree.Invalidate();
+                return;
+            }
+
+            // Check if click is on the state image (checkbox)
             var iconWidth = _modTree.StateImageList?.ImageSize.Width ?? 16;
-            var strip = new Rectangle(e.Node.Bounds.Left - iconWidth, e.Node.Bounds.Top, iconWidth, e.Node.Bounds.Height);
-            var onStateImage = _modTree.HitTest(e.X, e.Y).Location == TreeViewHitTestLocations.StateImage
+            var strip = new Rectangle(node.Bounds.Left - iconWidth, node.Bounds.Top, iconWidth, node.Bounds.Height);
+            var hitTest = _modTree.HitTest(e.X, e.Y);
+            var onStateImage = hitTest.Location == TreeViewHitTestLocations.StateImage
                 || strip.Contains(e.X, e.Y);
-            if (!onStateImage) return;
 
-            ToggleNode(e.Node);
+            if (onStateImage)
+            {
+                // Checkbox area: toggle the node's checked state
+                ToggleNode(node);
+            }
+            else
+            {
+                // Node area (text or columns): handle multi-select
+                _modTree.SelectedNode = node;   // Trigger AfterSelect
+                var mods = Control.ModifierKeys;
+                if ((mods & Keys.Control) != 0)
+                {
+                    // Ctrl+click: toggle this row in selection
+                    if (_selectedRows.Contains(node))
+                        _selectedRows.Remove(node);
+                    else
+                        _selectedRows.Add(node);
+                    _anchorRow = node;
+                }
+                else if ((mods & Keys.Shift) != 0 && _anchorRow != null)
+                {
+                    // Shift+click: select from anchor to current (all visible rows between)
+                    _selectedRows.Clear();
+
+                    // Walk visible nodes to find the range
+                    var allNodes = new List<TreeNode>();
+                    CollectVisibleNodes(_modTree.Nodes, allNodes);
+
+                    int startIdx = -1, endIdx = -1;
+                    for (int i = 0; i < allNodes.Count; i++)
+                    {
+                        if (allNodes[i] == _anchorRow) startIdx = i;
+                        if (allNodes[i] == node) endIdx = i;
+                    }
+
+                    if (startIdx >= 0 && endIdx >= 0)
+                    {
+                        int min = Math.Min(startIdx, endIdx);
+                        int max = Math.Max(startIdx, endIdx);
+                        for (int i = min; i <= max; i++)
+                            _selectedRows.Add(allNodes[i]);
+                    }
+                }
+                else
+                {
+                    // No modifier: select only this row
+                    _selectedRows.Clear();
+                    _selectedRows.Add(node);
+                    _anchorRow = node;
+                }
+
+                _modTree.Invalidate();
+            }
         }
         catch (Exception ex)
         {
-            AppendLog($"[ERROR] NodeMouseClick: {ex.Message}");
+            AppendLog($"[ERROR] MouseDown: {ex.Message}");
+        }
+    }
+
+    /// <summary>Collect all currently visible nodes in tree order for range selection.</summary>
+    private static void CollectVisibleNodes(TreeNodeCollection nodes, List<TreeNode> result)
+    {
+        foreach (TreeNode node in nodes)
+        {
+            result.Add(node);
+            if (node.IsExpanded)
+                CollectVisibleNodes(node.Nodes, result);
         }
     }
 
@@ -1008,10 +1273,148 @@ public sealed class MainForm : Form
     {
         try
         {
-            if (e.KeyCode != Keys.Space || _modTree.SelectedNode is null) return;
-            ToggleNode(_modTree.SelectedNode);
-            e.Handled = true;
-            e.SuppressKeyPress = true;
+            if (e.KeyCode != Keys.Space) return;
+
+            // If multiple rows are selected, toggle all of them together
+            if (_selectedRows.Count > 1)
+            {
+                // Determine target state from the first selected row
+                var firstNode = _selectedRows[0];
+                var firstTags = ParseNodeTag(firstNode);
+                bool targetState = true;   // Default to checked
+
+                // Determine what the target state should be (toggle first row's state)
+                if (firstTags.Length > 0)
+                {
+                    if (firstTags[0] == TagMod)
+                    {
+                        // For mod rows, check if all visible conflicts are already checked
+                        var modName = firstTags[1];
+                        if (_conflictMap != null && _conflictMap.TryGetValue(modName, out var conflicts))
+                        {
+                            var showIgnored = _showIgnoredCheck.Checked;
+                            var ignoredSet = _currentResult?.Inventory.IgnoredConflicts ?? new();
+                            var seen = new HashSet<(DbIdType, int)>();
+                            int checkedCount = 0, totalCount = 0;
+                            foreach (var detail in conflicts)
+                            {
+                                var ci = ignoredSet.Contains(IgnoredModKey(modName))
+                                    || ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id));
+                                if (ci && !showIgnored) continue;
+                                if (seen.Add((detail.Type, detail.Id)))
+                                {
+                                    totalCount++;
+                                    if (_checkedKeys.Contains((modName, detail.Type, detail.Id)))
+                                        checkedCount++;
+                                }
+                            }
+                            targetState = !(checkedCount == totalCount && totalCount > 0);
+                        }
+                    }
+                    else if (firstTags[0] == TagConflict)
+                    {
+                        targetState = !IsKeyChecked(firstNode);
+                    }
+                }
+
+                // Toggle all selected rows to the target state
+                foreach (var node in _selectedRows)
+                {
+                    var tags = ParseNodeTag(node);
+                    if (tags.Length == 0) continue;
+
+                    if (tags[0] == TagMod)
+                    {
+                        // For mod rows, set all visible conflicts to targetState
+                        var modName = tags[1];
+                        if (_conflictMap == null || tags.Length < 2) continue;
+                        if (!_conflictMap.TryGetValue(modName, out var conflicts)) continue;
+
+                        var showIgnored = _showIgnoredCheck.Checked;
+                        var ignoredSet = _currentResult?.Inventory.IgnoredConflicts ?? new();
+                        var seen = new HashSet<(DbIdType, int)>();
+
+                        foreach (var detail in conflicts)
+                        {
+                            var ci = ignoredSet.Contains(IgnoredModKey(modName))
+                                || ignoredSet.Contains(IgnoredConflictKey(modName, detail.Type.ToString(), detail.Id));
+                            if (ci && !showIgnored) continue;
+
+                            if (seen.Add((detail.Type, detail.Id)))
+                            {
+                                var key = (modName, detail.Type, detail.Id);
+                                if (targetState)
+                                    _checkedKeys.Add(key);
+                                else
+                                    _checkedKeys.Remove(key);
+                            }
+                        }
+
+                        // Update all created child nodes to reflect new state
+                        foreach (TreeNode child in node.Nodes)
+                        {
+                            var ctags = ParseNodeTag(child);
+                            if (ctags.FirstOrDefault() == TagPlaceholder) continue;
+                            if (ctags.Length >= 4 && ctags[0] == TagConflict)
+                            {
+                                child.StateImageIndex = IsKeyChecked(child) ? StateChecked : StateUnchecked;
+                            }
+                        }
+
+                        RefreshParentState(node);
+                    }
+                    else if (tags[0] == TagConflict && tags.Length >= 4 && node.Parent != null)
+                    {
+                        if (IsBaseGameNode(node)) continue;
+
+                        var key = ConflictKeyOf(node);
+                        if (key == null) continue;
+
+                        // Set to target state
+                        if (targetState)
+                            _checkedKeys.Add(key.Value);
+                        else
+                            _checkedKeys.Remove(key.Value);
+
+                        node.StateImageIndex = IsKeyChecked(node) ? StateChecked : StateUnchecked;
+
+                        // Keep sibling nodes with same (type, id) in sync
+                        var type = tags[2];
+                        var id = tags[3];
+                        foreach (TreeNode sibling in node.Parent.Nodes)
+                        {
+                            if (ReferenceEquals(sibling, node) || IsBaseGameNode(sibling)) continue;
+                            var ct = ParseNodeTag(sibling);
+                            if (ct.Length >= 4 && ct[0] == TagConflict && ct[2] == type && ct[3] == id)
+                            {
+                                var sibKey = ConflictKeyOf(sibling);
+                                if (sibKey != null)
+                                {
+                                    if (targetState)
+                                        _checkedKeys.Add(sibKey.Value);
+                                    else
+                                        _checkedKeys.Remove(sibKey.Value);
+                                    sibling.StateImageIndex = IsKeyChecked(sibling) ? StateChecked : StateUnchecked;
+                                }
+                            }
+                        }
+
+                        RefreshParentState(node.Parent);
+                    }
+                }
+
+                _modTree.Invalidate();
+                RecountChecked();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (_modTree.SelectedNode is not null)
+            {
+                // Single select: toggle as before
+                ToggleNode(_modTree.SelectedNode);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
         }
         catch (Exception ex)
         {
