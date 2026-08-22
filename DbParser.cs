@@ -267,13 +267,20 @@ public sealed class DbParser
 
         stream.Position = 0; // Reset for MML re-read
 
-        var candidates = new[]
+        var all = new[]
         {
             (Kind: DbKind.ObjectDatabase, TypeName: "ObjectDatabase"),
             (Kind: DbKind.TextureDatabase, TypeName: "TextureDatabase"),
             (Kind: DbKind.SpriteDatabase, TypeName: "SpriteDatabase"),
             (Kind: DbKind.AetDatabase, TypeName: "AetDatabase")
         };
+
+        // When the name states the kind, that is the only reader worth running:
+        // trying the others in turn is what mis-typed most of the mod files.
+        var declared = KindFromFileName(filePath);
+        var candidates = declared == DbKind.Unknown
+            ? all
+            : all.Where(c => c.Kind == declared).ToArray();
 
         var errors = new List<string>();
         foreach (var candidate in candidates)
@@ -291,6 +298,15 @@ public sealed class DbParser
 
                 var outcome = new DbParseOutcome { Kind = candidate.Kind };
                 ExtractIds(dbObject, candidate.Kind, outcome.IdSets);
+
+                // A permissive reader can succeed into an empty structure; that is a
+                // failed identification, not an empty database.
+                if (TotalIds(outcome.IdSets) == 0)
+                {
+                    errors.Add($"{candidate.TypeName}: read produced no entries");
+                    continue;
+                }
+
                 return outcome;
             }
             catch (Exception ex)
@@ -309,23 +325,45 @@ public sealed class DbParser
         return new DbParseOutcome
         {
             Kind = DbKind.Unknown,
-            Error = string.Join(" | ", errors)
+            Error = declared == DbKind.Unknown
+                ? string.Join(" | ", errors)
+                : $"name says {declared} but reading as {declared} failed: {string.Join(" | ", errors)}"
         };
     }
 
     public void ReplaceIdAndSave(string filePath, DbIdType type, int oldId, int newId)
     {
+        // Refuse when the file is not the kind this ID lives in. Saving a sprite
+        // database through the texture writer silently discarded 83% of one mod's
+        // data; this check alone would have stopped it.
+        var declaredKind = KindFromFileName(filePath);
+        var requiredKind = ResolveDbKind(type);
+        if (declaredKind != DbKind.Unknown && declaredKind != requiredKind)
+            throw new InvalidOperationException(
+                $"{Path.GetFileName(filePath)} is a {declaredKind}, so it cannot hold {type} IDs. Refusing to write.");
+
+        // MML's ObjectDatabase writer produces a file its own reader cannot load once an
+        // ID exceeds 16 bits; the round trip was verified to break at exactly 65536.
+        // Texture and sprite databases have no such limit, so this is object-only.
+        if (requiredKind == DbKind.ObjectDatabase && (newId < 0 || newId > 65535))
+            throw new InvalidOperationException(
+                $"ID {newId} does not fit in 16 bits, which object databases require. Refusing to write.");
+
         // MML is required for write operations (no custom binary writer yet)
-        var target = ResolveDbKind(type) switch
+        var target = requiredKind switch
         {
             DbKind.ObjectDatabase => "ObjectDatabase",
             DbKind.TextureDatabase => "TextureDatabase",
             DbKind.SpriteDatabase => "SpriteDatabase",
+            DbKind.AetDatabase => "AetDatabase",
             _ => throw new InvalidOperationException("Unsupported type")
         };
 
         if (_streamLoadMethod == null)
             throw new InvalidOperationException("No MML stream Load method available for repair");
+
+        // Snapshot for the post-write check below
+        var idsBefore = IdsOf(Parse(filePath).IdSets, type).Count;
 
         var targetType = _assembly.GetTypes().First(t => t.Name == target);
 
@@ -351,6 +389,57 @@ public sealed class DbParser
                 disposable.Dispose();
             dbObject = null;
         }
+
+        VerifyOrRollback(filePath, type, oldId, newId, idsBefore);
+    }
+
+    /// <summary>
+    /// Re-reads what was just written. A wrong-typed or truncated save is otherwise
+    /// silent: the file stays on disk, the log says OK, and the game fails to start.
+    /// </summary>
+    private void VerifyOrRollback(string filePath, DbIdType type, int oldId, int newId, int expectedCount)
+    {
+        string? problem = null;
+        try
+        {
+            var after = Parse(filePath);
+            if (after.Error != null)
+                problem = $"file no longer parses: {after.Error}";
+            else if (after.Kind != ResolveDbKind(type))
+                problem = $"file now reads as {after.Kind}";
+            else
+            {
+                var ids = IdsOf(after.IdSets, type);
+                if (ids.Count != expectedCount)
+                    problem = $"{type} count changed from {expectedCount} to {ids.Count}";
+                else if (!ids.Contains(newId))
+                    problem = $"new ID {newId} is missing after saving";
+                else if (ids.Contains(oldId))
+                    problem = $"old ID {oldId} is still present after saving";
+            }
+        }
+        catch (Exception ex)
+        {
+            problem = $"verification threw: {ex.Message}";
+        }
+
+        if (problem == null) return;
+
+        var backup = filePath + ".bak";
+        var restored = false;
+        try
+        {
+            if (File.Exists(backup))
+            {
+                File.Copy(backup, filePath, overwrite: true);
+                restored = true;
+            }
+        }
+        catch { /* report below regardless */ }
+
+        throw new InvalidOperationException(
+            $"Repair damaged {Path.GetFileName(filePath)} ({problem}). " +
+            (restored ? "The file has been restored from its backup." : "RESTORE FROM THE .bak FILE MANUALLY."));
     }
 
     private static DbKind ResolveDbKind(DbIdType type) => type switch
@@ -362,6 +451,35 @@ public sealed class DbParser
         DbIdType.Aet => DbKind.AetDatabase,
         _ => DbKind.Unknown
     };
+
+    /// <summary>
+    /// The database kind these files declare in their own name. Guessing by running
+    /// each reader in turn does not work: the formats are permissive enough that the
+    /// wrong reader succeeds and returns nonsense.
+    /// </summary>
+    private static DbKind KindFromFileName(string path)
+    {
+        var n = Path.GetFileName(path).ToLowerInvariant();
+        if (n.Contains("obj_db")) return DbKind.ObjectDatabase;
+        if (n.Contains("tex_db")) return DbKind.TextureDatabase;
+        if (n.Contains("spr_db")) return DbKind.SpriteDatabase;
+        if (n.Contains("aet_db")) return DbKind.AetDatabase;
+        return DbKind.Unknown;
+    }
+
+    private static List<int> IdsOf(DbIdSets s, DbIdType type) => type switch
+    {
+        DbIdType.ObjectSet => s.ObjectSetIds,
+        DbIdType.Object => s.ObjectIds,
+        DbIdType.Texture => s.TextureIds,
+        DbIdType.Sprite => s.SpriteIds,
+        DbIdType.Aet => s.AetIds,
+        _ => new List<int>()
+    };
+
+    private static int TotalIds(DbIdSets s) =>
+        s.ObjectSetIds.Count + s.ObjectIds.Count + s.TextureIds.Count +
+        s.SpriteIds.Count + s.AetIds.Count;
 
     private static void ExtractIds(object dbObject, DbKind kind, DbIdSets idSets)
     {
