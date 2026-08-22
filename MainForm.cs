@@ -111,6 +111,11 @@ public sealed class MainForm : Form
         WrapContents = true, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink
     };
     private readonly Label _logLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 6, 8, 3) };
+    private readonly Label _logLevelLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 7, 3, 3) };
+    private readonly ComboBox _logLevelCombo = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 100, Margin = new Padding(3, 4, 3, 3) };
+    private readonly Button _copyLogButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Button _clearLogButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Button _dumpDiagButton = new() { AutoSize = true, Margin = new Padding(3) };
     private readonly Button _openLogButton = new() { AutoSize = true, Margin = new Padding(3) };
     private readonly RichTextBox _logBox = new() { Dock = DockStyle.Fill, ReadOnly = true };
 
@@ -143,10 +148,6 @@ public sealed class MainForm : Form
     private const int LogBoxLineLimit = 4000;
     private readonly List<string> _logBuffer = new();
     private readonly System.Windows.Forms.Timer _logTimer = new() { Interval = 200 };
-
-    // The box is capped and cleared as it fills, so the full log also goes to a file
-    private static readonly string s_logPath =
-        Path.Combine(AppContext.BaseDirectory, "divascanner.log");
 
     // Remembers the last mods folder so it does not have to be picked every launch
     private static readonly string s_settingsPath =
@@ -297,7 +298,14 @@ public sealed class MainForm : Form
         _modTree.Resize += (_, _) => _columnHeader.Invalidate();
         _treeSplit.Panel2.Controls.Add(_detailPanel);
         _mainSplit.Panel1.Controls.Add(_treeSplit);
+
+        // Add log controls in the header
         _logHeader.Controls.Add(_logLabel);
+        _logHeader.Controls.Add(_logLevelLabel);
+        _logHeader.Controls.Add(_logLevelCombo);
+        _logHeader.Controls.Add(_copyLogButton);
+        _logHeader.Controls.Add(_clearLogButton);
+        _logHeader.Controls.Add(_dumpDiagButton);
         _logHeader.Controls.Add(_openLogButton);
         _logPanel.Controls.Add(_logBox);
         _logPanel.Controls.Add(_logHeader);
@@ -328,6 +336,10 @@ public sealed class MainForm : Form
         _fixOpponentButton.Click += FixOpponentButton_Click;
         _ignoreConflictButton.Click += IgnoreConflictButton_Click;
         _restoreButton.Click += RestoreButton_Click;
+        _logLevelCombo.SelectedIndexChanged += LogLevelCombo_SelectedIndexChanged;
+        _copyLogButton.Click += CopyLogButton_Click;
+        _clearLogButton.Click += ClearLogButton_Click;
+        _dumpDiagButton.Click += DumpDiagButton_Click;
         _openLogButton.Click += OpenLogButton_Click;
 
         // No global handlers - keep constructor minimal
@@ -344,7 +356,7 @@ public sealed class MainForm : Form
         _sortCombo.SelectedIndexChanged += SortCombo_SelectedIndexChanged;
         _viewByModRadio.CheckedChanged += ViewRadio_CheckedChanged;
 
-        _logTimer.Tick += (_, _) => { FlushLog(); SampleResources(); };
+        _logTimer.Tick += (_, _) => { FlushLog(); };
         _logTimer.Start();
 
         UpdateUILanguage();
@@ -380,6 +392,25 @@ public sealed class MainForm : Form
 
         // Ensure column header is visible with proper background
         _columnHeader.BackColor = SystemColors.Control;
+
+        // Initialize log level combo
+        foreach (var level in Enum.GetValues<LogLevel>())
+            _logLevelCombo.Items.Add(level);
+        _logLevelCombo.SelectedItem = LogLevel.Info;
+
+        // Wire up Log.UiSink to render lines in real-time as they're written
+        // (AppendLog will queue them for batch rendering to avoid UI spam)
+        Log.UiSink = (line) =>
+        {
+            lock (_logBuffer)
+            {
+                if (_logBuffer.Count >= LogBufferLimit) _logBuffer.RemoveAt(0);
+                _logBuffer.Add(line);
+            }
+        };
+
+        // Record initial diagnostics at Debug level (won't show unless Debug is enabled)
+        DumpDiagnostics();
     }
 
     /// <summary>
@@ -473,7 +504,7 @@ public sealed class MainForm : Form
         _checkedKeys.Clear();
         ClearDetailPanel();
         _logBox.Clear();
-        try { File.WriteAllText(s_logPath, string.Empty); } catch { }
+        try { File.WriteAllText(Log.LogPath, string.Empty); } catch { }
 
         try
         {
@@ -2309,31 +2340,7 @@ public sealed class MainForm : Form
     /// 10000 per process by default, and nearing that limit slows the whole desktop
     /// (including the cursor), not just this window.
     /// </summary>
-    private void SampleResources()
-    {
-        try
-        {
-            var proc = System.Diagnostics.Process.GetCurrentProcess();
-            var gdi = GetGuiResources(proc.Handle, GuiResourcesGdiObjects);
-            var user = GetGuiResources(proc.Handle, GuiResourcesUserObjects);
-            var peak = Math.Max(gdi, user);
-            if (peak <= _peakGuiResources) return;
-
-            _peakGuiResources = peak;
-            // Only report once per 1000 so the log does not fill with noise
-            if (peak / 1000 > _lastReportedGuiBand)
-            {
-                _lastReportedGuiBand = peak / 1000;
-                proc.Refresh();
-                AppendLog($"[RES] gdi={gdi} user={user} handles={proc.HandleCount} ws={proc.WorkingSet64 / 1048576} MB");
-            }
-        }
-        catch { /* diagnostics must never break the app */ }
-    }
-
-    private uint _peakGuiResources;
-    private uint _lastReportedGuiBand;
-
+    // P/Invoke for GUI resource monitoring used by DumpDiagnostics
     private const uint GuiResourcesGdiObjects = 0;
     private const uint GuiResourcesUserObjects = 1;
 
@@ -2361,19 +2368,27 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// Queues a log line. The scan calls this once per file, so lines are buffered and
-    /// flushed on a timer instead of a blocking Invoke per line, which would otherwise
-    /// serialise the whole background scan against the UI thread.
+    /// Queue a log line to the central Log system. This entry point is kept for backwards
+    /// compatibility with 33 existing call sites; internally it routes to Log.Info("UI", msg).
+    /// Lines are buffered and flushed on a timer to avoid serializing background scans.
     /// </summary>
     private void AppendLog(string msg)
     {
+        // Queue to the local buffer (UI display only)
         lock (_logBuffer)
         {
             if (_logBuffer.Count >= LogBufferLimit) _logBuffer.RemoveAt(0);
-            _logBuffer.Add($"{DateTime.Now:HH:mm:ss} {msg}");
+            // Format matches Log output: HH:mm:ss.fff [level] [category] message
+            _logBuffer.Add($"{DateTime.Now:HH:mm:ss.fff} [Info] [UI] {msg}");
         }
+
+        // Also write through the central Log system so it's captured in the file
+        Log.Info("UI", msg);
     }
 
+    /// <summary>
+    /// Render queued log lines to the text box. Called by a timer to batch updates.
+    /// </summary>
     private void FlushLog()
     {
         string[] pending;
@@ -2389,10 +2404,6 @@ public sealed class MainForm : Form
         // Keep the box bounded; a full scan can emit far more lines than anyone reads
         if (_logBox.Lines.Length > LogBoxLineLimit) _logBox.Clear();
         _logBox.AppendText(text);
-
-        // The box gets truncated, so keep the complete log on disk for later reading
-        try { File.AppendAllText(s_logPath, text); }
-        catch { /* logging must never break the app */ }
     }
 
     private void OpenLogButton_Click(object? sender, EventArgs e)
@@ -2400,13 +2411,91 @@ public sealed class MainForm : Form
         try
         {
             FlushLog();
-            if (!File.Exists(s_logPath)) File.WriteAllText(s_logPath, string.Empty);
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(s_logPath) { UseShellExecute = true });
+            var logPath = Log.LogPath;
+            if (!File.Exists(logPath)) File.WriteAllText(logPath, string.Empty);
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(logPath) { UseShellExecute = true });
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, s_logPath + Environment.NewLine + Environment.NewLine + ex.Message,
+            var logPath = Log.LogPath;
+            MessageBox.Show(this, logPath + Environment.NewLine + Environment.NewLine + ex.Message,
                 L.T(_currentLang, "LogLabel"));
+        }
+    }
+
+    private void LogLevelCombo_SelectedIndexChanged(object? sender, EventArgs e)
+    {
+        if (_logLevelCombo.SelectedItem is LogLevel level)
+            Log.MinLevel = level;
+    }
+
+    private void CopyLogButton_Click(object? sender, EventArgs e)
+    {
+        try
+        {
+            var text = _logBox.Text;
+            if (!string.IsNullOrEmpty(text))
+                Clipboard.SetText(text);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"[ERROR] Copy failed: {ex.Message}");
+        }
+    }
+
+    private void ClearLogButton_Click(object? sender, EventArgs e)
+    {
+        _logBox.Clear();
+        AppendLog("[INFO] Log cleared by user");
+    }
+
+    private void DumpDiagButton_Click(object? sender, EventArgs e)
+    {
+        DumpDiagnostics();
+    }
+
+    /// <summary>
+    /// Capture a complete snapshot of runtime state for debugging.
+    /// Writes at Debug level so it can be toggled on/off via the log level combo.
+    /// Called automatically on startup and when the user clicks the dump button.
+    /// </summary>
+    private void DumpDiagnostics()
+    {
+        try
+        {
+            Log.Debug("Diag", "===== Diagnostics Dump =====");
+
+            // Process info
+            var proc = System.Diagnostics.Process.GetCurrentProcess();
+            proc.Refresh();
+            var gdi = GetGuiResources(proc.Handle, GuiResourcesGdiObjects);
+            var user = GetGuiResources(proc.Handle, GuiResourcesUserObjects);
+            Log.Debug("Diag", $"Process: WS={proc.WorkingSet64 / 1048576} MB, " +
+                $"PrivateMem={proc.PrivateMemorySize64 / 1048576} MB, " +
+                $"Handles={proc.HandleCount}, GDI={gdi}, USER={user}, Threads={proc.Threads.Count}");
+
+            // UI layout
+            Log.Debug("Diag", $"MainSplit: Panel1={_mainSplit.Panel1.Bounds}, Panel2={_mainSplit.Panel2.Bounds}");
+            Log.Debug("Diag", $"TreeSplit: Panel1={_treeSplit.Panel1.Bounds}, Panel2={_treeSplit.Panel2.Bounds}");
+            Log.Debug("Diag", $"ColumnHeader: {_columnHeader.Bounds}, Visible={_columnHeader.Visible}");
+            Log.Debug("Diag", $"ModTree: {_modTree.Bounds}, Dock={_modTree.Dock}");
+            Log.Debug("Diag", $"Toolbar: {_toolbar.Bounds}, Batch: {_batchToolbar.Bounds}");
+
+            // Data scale
+            var conflictCount = _currentResult?.Conflicts.Count ?? 0;
+            var invCount = 0;
+            if (_currentResult?.Inventory.Entries != null)
+                invCount = _currentResult.Inventory.Entries.Count;
+            Log.Debug("Diag", $"Data: Conflicts={conflictCount}, InventoryEntries={invCount}, " +
+                $"ConflictMap={_conflictMap?.Count ?? 0}, CheckedKeys={_checkedKeys.Count}, TreeNodes={_modTree.Nodes.Count}");
+
+            // Config
+            Log.Debug("Diag", $"Config: Language={_currentLang}, " +
+                $"IncludeDisabled={_includeDisabledCheck.Checked}, ShowIgnored={_showIgnoredCheck.Checked}");
+        }
+        catch (Exception ex)
+        {
+            Log.Error("Diag", ex);
         }
     }
 
@@ -2468,6 +2557,10 @@ public sealed class MainForm : Form
         _collapseAllButton.Text = L.T(_currentLang, "CollapseAll");
         _sortLabel.Text = L.T(_currentLang, "SortLabel");
         _logLabel.Text = L.T(_currentLang, "LogLabel");
+        _logLevelLabel.Text = L.T(_currentLang, "LogLevelLabel");
+        _copyLogButton.Text = L.T(_currentLang, "CopyAll");
+        _clearLogButton.Text = L.T(_currentLang, "ClearLog");
+        _dumpDiagButton.Text = L.T(_currentLang, "DumpDiag");
         _openLogButton.Text = L.T(_currentLang, "OpenLogFile");
         _viewLabel.Text = L.T(_currentLang, "ViewLabel");
         _viewByModRadio.Text = L.T(_currentLang, "ViewByMod");

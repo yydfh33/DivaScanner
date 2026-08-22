@@ -144,7 +144,7 @@ public sealed class ScanEngine
         }
         else
         {
-            log("[BASE] 未找到游戏本体目录，跳过本体 ID 检测");
+            log("未找到游戏本体目录，跳过本体 ID 检测");
         }
 
         // Preserve ignored conflicts from previous inventory
@@ -175,7 +175,7 @@ public sealed class ScanEngine
         var cpkFiles = Directory.GetFiles(gameDir, "*.cpk", SearchOption.TopDirectoryOnly);
         if (cpkFiles.Length == 0)
         {
-            log("[BASE] 未找到 CPK 文件");
+            log("未找到 CPK 文件");
             return;
         }
 
