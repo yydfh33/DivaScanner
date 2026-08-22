@@ -392,7 +392,9 @@ public sealed class MainForm : Form
 
         // Ensure column header is visible with proper background
         _columnHeader.BackColor = SystemColors.Control;
-        _columnHeader.Height = Font.Height + 10;
+        // Match the log pane's header, which auto-sizes to its buttons and so already
+        // follows the display scaling. A fixed height left this bar too short to read.
+        _columnHeader.Height = Math.Max(_logHeader.Height, Font.Height + 10);
 
         // Initialize log level combo
         foreach (var level in Enum.GetValues<LogLevel>())
