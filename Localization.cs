@@ -818,6 +818,15 @@ public static class L
         (UiLanguage.EsEs, "DumpDiag") => "Volcado Diag",
         (UiLanguage.ItIt, "DumpDiag") => "Dump Diag",
         (_, "DumpDiag") => "诊断转储",
+        (UiLanguage.EnUs, "AllIgnoredHere") => "(all ignored)",
+        (UiLanguage.JaJp, "AllIgnoredHere") => "(すべて無視)",
+        (UiLanguage.KoKr, "AllIgnoredHere") => "(모두 무시됨)",
+        (UiLanguage.ZhTw, "AllIgnoredHere") => "（全部已忽略）",
+        (UiLanguage.FrFr, "AllIgnoredHere") => "(tout ignoré)",
+        (UiLanguage.EsEs, "AllIgnoredHere") => "(todo ignorado)",
+        (UiLanguage.ItIt, "AllIgnoredHere") => "(tutto ignorato)",
+        (_, "AllIgnoredHere") => "（全部已忽略）",
         _ => key
+
     };
 }

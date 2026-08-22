@@ -40,8 +40,10 @@ public sealed class MainForm : Form
                        Color.Transparent;
 
     // Column layout, measured from the right edge so the tree can be resized.
-    private const int ColWidth = 62;
-    private const int TotalColWidth = 70;
+    // Sized from the actual header text at load time: fixed pixel widths were far
+    // too narrow once the display scaling enlarged the font.
+    private int ColWidth = 62;
+    private int TotalColWidth = 70;
     private static readonly DbIdType[] ColumnTypes = new[]
     {
         DbIdType.ObjectSet, DbIdType.Object, DbIdType.Texture, DbIdType.Sprite, DbIdType.Aet
@@ -395,6 +397,7 @@ public sealed class MainForm : Form
         // Match the log pane's header, which auto-sizes to its buttons and so already
         // follows the display scaling. A fixed height left this bar too short to read.
         _columnHeader.Height = Math.Max(_logHeader.Height, Font.Height + 10);
+        MeasureColumns();
 
         // Initialize log level combo
         foreach (var level in Enum.GetValues<LogLevel>())
@@ -764,7 +767,20 @@ public sealed class MainForm : Form
             }
 
             modNode.Nodes.Clear();
-            if (kids.Count > 0) modNode.Nodes.AddRange(kids.ToArray());
+            if (kids.Count > 0)
+            {
+                modNode.Nodes.AddRange(kids.ToArray());
+            }
+            else
+            {
+                // Everything here is hidden by the ignore filter. Leave a row saying so:
+                // clearing to nothing would drop the expander and strand the node closed.
+                modNode.Nodes.Add(new TreeNode(L.T(_currentLang, "AllIgnoredHere"))
+                {
+                    Tag = TagPlaceholder,
+                    ForeColor = SystemColors.GrayText
+                });
+            }
         }
         catch (Exception ex)
         {
@@ -1086,6 +1102,31 @@ public sealed class MainForm : Form
     /// Column captions for the tree below. Uses the same geometry as ModTree_DrawNode
     /// so the headings stay above their columns as the window is resized.
     /// </summary>
+    /// <summary>
+    /// Widens the columns to whatever the headings and counts actually need at the
+    /// current font, instead of trusting a pixel constant that ignores display scaling.
+    /// </summary>
+    private void MeasureColumns()
+    {
+        try
+        {
+            using var headerFont = new Font(Font.FontFamily, Font.Size - 0.5f, FontStyle.Bold);
+            int widest = 0;
+            foreach (var t in ColumnTypes)
+                widest = Math.Max(widest, TextRenderer.MeasureText(t.ToString(), headerFont).Width);
+
+            // Room for the heading, a five-digit count, and breathing space either side
+            int digits = TextRenderer.MeasureText("88888", Font).Width;
+            ColWidth = Math.Max(widest, digits) + 20;
+
+            var totalText = L.T(_currentLang, "ColTotal");
+            TotalColWidth = Math.Max(
+                TextRenderer.MeasureText(totalText, headerFont).Width,
+                TextRenderer.MeasureText("888888", Font).Width) + 20;
+        }
+        catch { /* keep the defaults if measuring fails */ }
+    }
+
     private void ColumnHeader_Paint(object? sender, PaintEventArgs e)
     {
         try
@@ -1253,10 +1294,17 @@ public sealed class MainForm : Form
             var node = _modTree.GetNodeAt(e.Location);
 
             // GetNodeAt matches on the row's Y alone, so a click to the right of the
-            // label still resolves to that row. Treat anything past the label (the
-            // column strip included) as empty space rather than a selection.
-            if (node != null && e.X > node.Bounds.Right)
-                node = null;
+            // label still resolves to that row. Treat anything past the label as empty
+            // space -- but measure the label with the node's own font: Bounds is computed
+            // with the tree's font and under-reports rows that carry a NodeFont.
+            if (node != null)
+            {
+                var rowFont = node.NodeFont ?? _modTree.Font;
+                var labelRight = node.Bounds.Left +
+                    TextRenderer.MeasureText(node.Text, rowFont).Width;
+                if (e.X > Math.Max(node.Bounds.Right, labelRight))
+                    node = null;
+            }
 
             if (node == null)
             {
