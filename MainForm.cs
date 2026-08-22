@@ -510,18 +510,28 @@ public sealed class MainForm : Form
         _checkedKeys.Clear();
         ClearDetailPanel();
         _logBox.Clear();
-        try { File.WriteAllText(Log.LogPath, string.Empty); } catch { }
+        // The log file is deliberately NOT truncated here. A repair triggers a rescan,
+        // so wiping it would erase the very repair a user is trying to report. Log.cs
+        // already rolls the file at 5 MB.
+        Log.Info("Scan", "===== scan start =====");
+
+        // These keep the previous graph reachable for the whole scan, so both
+        // generations of data coexist and the peak roughly doubles. On a machine near
+        // its commit limit that peak is what stalls the desktop, not this process.
+        _currentResult = null;
+        _conflictMap = null;
+        _rowStats.Clear();
+        _selectedRows.Clear();
+        _anchorRow = null;
 
         try
         {
             var includeDisabled = _includeDisabledCheck.Checked;
 
             // The conflict map is O(N^2), so it is built off the UI thread together with the scan
-            var (result, map) = await Task.Run(() =>
-            {
-                var scanned = _scanEngine.Scan(_modsPathTextBox.Text, ScanLog, UpdateProgress, null, includeDisabled);
-                return (scanned, scanned.BuildConflictMap());
-            });
+            var result = await TimedAsync("Scan", () => Task.Run(() =>
+                _scanEngine.Scan(_modsPathTextBox.Text, ScanLog, UpdateProgress, null, includeDisabled)));
+            var map = await TimedAsync("BuildConflictMap", () => Task.Run(() => result.BuildConflictMap()));
 
             _currentResult = result;
             _conflictMap = map;
@@ -537,6 +547,7 @@ public sealed class MainForm : Form
             else
                 _progressLabel.Text = string.Format(L.T(_currentLang, "ScanDoneStatus"), result.Conflicts.Count);
             AppendLog($"[DONE] 扫描完成，冲突数: {result.Conflicts.Count}");
+            CompactMemory("post-scan");
         }
         catch (Exception ex)
         {
@@ -1984,7 +1995,8 @@ public sealed class MainForm : Form
             var inventory = _currentResult.Inventory;
             // await rather than ContinueWith, so a failure surfaces instead of
             // being swallowed and reported as success
-            var records = await Task.Run(() => _repairEngine.RepairModConflicts(root, mn, list, inventory));
+            var records = await TimedAsync("RepairModConflicts", () => Task.Run(
+                () => _repairEngine.RepairModConflicts(root, mn, list, inventory)));
 
             AppendLog($"[REPAIR] Mod '{mn}' 全部冲突已修复");
             _progressLabel.Text = L.T(_currentLang, "RepairDone");
@@ -2062,7 +2074,8 @@ public sealed class MainForm : Form
 
         try
         {
-            var record = await Task.Run(() => _repairEngine.Repair(_modsPathTextBox.Text, conflict, tgt, _currentResult.Inventory));
+            var record = await TimedAsync("Repair", () => Task.Run(
+                () => _repairEngine.Repair(_modsPathTextBox.Text, conflict, tgt, _currentResult.Inventory)));
             AppendLog($"[REPAIR] {typ}#{id} in {tgtMod}");
             ShowRepairSummary(new[] { record });
             ScanButton_Click(null, EventArgs.Empty);
@@ -2211,7 +2224,7 @@ public sealed class MainForm : Form
             var all = _currentResult.Conflicts;
 
             // The whole batch runs as one background task rather than one per item
-            await Task.Run(() =>
+            await TimedAsync("BatchRepair", () => Task.Run(() =>
             {
                 for (int i = 0; i < conflicts.Count; i++)
                 {
@@ -2225,7 +2238,7 @@ public sealed class MainForm : Form
                     AppendLog($"[REPAIR] {type}#{id} in {modName}");
                     UpdateProgress(i + 1, conflicts.Count);
                 }
-            });
+            }));
 
             ShowRepairSummary(records);
             ScanButton_Click(null, EventArgs.Empty);
@@ -2331,7 +2344,8 @@ public sealed class MainForm : Form
         try
         {
             // The in-memory ignore set is the source of truth, so the file is not re-read here
-            await Task.Run(() => _conflictMap = _currentResult!.BuildConflictMap());
+            await TimedAsync("BuildConflictMap(refresh)", () => Task.Run(
+                () => _conflictMap = _currentResult!.BuildConflictMap()));
 
             // Already back on the UI thread after await, so no Invoke needed
             Timed("PopulateConflictTree", PopulateConflictTree);
@@ -2357,34 +2371,92 @@ public sealed class MainForm : Form
     /// Times an operation and logs it when it is slow enough for the user to notice,
     /// so a freeze can be traced to the step that caused it.
     /// </summary>
+    private readonly record struct PerfSnapshot(int Gen0, int Gen1, int Gen2, int Handles, uint Gdi, uint User);
+
+    private PerfSnapshot TakePerfSnapshot(System.Diagnostics.Process proc) =>
+        new(GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2),
+            proc.HandleCount,
+            GetGuiResources(proc.Handle, GuiResourcesGdiObjects),
+            GetGuiResources(proc.Handle, GuiResourcesUserObjects));
+
+    /// <summary>
+    /// Shared by <see cref="Timed"/> and <see cref="TimedAsync"/>. The field list and the
+    /// 100 ms threshold are deliberately unchanged: existing logs are compared against it.
+    /// </summary>
+    private void EmitPerf(string label, long elapsedMs, System.Diagnostics.Process proc, PerfSnapshot before)
+    {
+        if (elapsedMs < 100) return;
+
+        proc.Refresh();
+        // A slow rebuild alone does not stall the whole desktop; GDI/USER
+        // handles and gen2 collections are what starve the window manager.
+        var gdi = GetGuiResources(proc.Handle, GuiResourcesGdiObjects);
+        var user = GetGuiResources(proc.Handle, GuiResourcesUserObjects);
+        AppendLog(
+            $"[PERF] {label}: {elapsedMs} ms | " +
+            $"GC {GC.CollectionCount(0) - before.Gen0}/{GC.CollectionCount(1) - before.Gen1}/{GC.CollectionCount(2) - before.Gen2} | " +
+            $"heap {GC.GetTotalMemory(false) / 1048576} MB | " +
+            $"ws {proc.WorkingSet64 / 1048576} MB | " +
+            $"handles {proc.HandleCount} (+{proc.HandleCount - before.Handles}) | " +
+            $"gdi {gdi} (+{gdi - before.Gdi}) | " +
+            $"user {user} (+{user - before.User})");
+    }
+
     private void Timed(string label, Action action)
     {
         var proc = System.Diagnostics.Process.GetCurrentProcess();
-        var gcBefore = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
-        var handlesBefore = proc.HandleCount;
-        var gdiBefore = GetGuiResources(proc.Handle, GuiResourcesGdiObjects);
-        var userBefore = GetGuiResources(proc.Handle, GuiResourcesUserObjects);
-
+        var before = TakePerfSnapshot(proc);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         try { action(); }
-        finally
-        {
-            sw.Stop();
-            if (sw.ElapsedMilliseconds >= 100)
-            {
-                proc.Refresh();
-                // A slow rebuild alone does not stall the whole desktop; GDI/USER
-                // handles and gen2 collections are what starve the window manager.
-                AppendLog(
-                    $"[PERF] {label}: {sw.ElapsedMilliseconds} ms | " +
-                    $"GC {GC.CollectionCount(0) - gcBefore.Item1}/{GC.CollectionCount(1) - gcBefore.Item2}/{GC.CollectionCount(2) - gcBefore.Item3} | " +
-                    $"heap {GC.GetTotalMemory(false) / 1048576} MB | " +
-                    $"ws {proc.WorkingSet64 / 1048576} MB | " +
-                    $"handles {proc.HandleCount} (+{proc.HandleCount - handlesBefore}) | " +
-                    $"gdi {GetGuiResources(proc.Handle, GuiResourcesGdiObjects)} (+{GetGuiResources(proc.Handle, GuiResourcesGdiObjects) - gdiBefore}) | " +
-                    $"user {GetGuiResources(proc.Handle, GuiResourcesUserObjects)} (+{GetGuiResources(proc.Handle, GuiResourcesUserObjects) - userBefore})");
-            }
-        }
+        finally { sw.Stop(); EmitPerf(label, sw.ElapsedMilliseconds, proc, before); }
+    }
+
+    /// <summary>Same measurement for the awaited background phases: scan, map build, repair.</summary>
+    private async Task<T> TimedAsync<T>(string label, Func<Task<T>> action)
+    {
+        var proc = System.Diagnostics.Process.GetCurrentProcess();
+        var before = TakePerfSnapshot(proc);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try { return await action(); }
+        finally { sw.Stop(); EmitPerf(label, sw.ElapsedMilliseconds, proc, before); }
+    }
+
+    /// <summary>Overload for phases that produce no value, such as the batch repair loop.</summary>
+    private async Task TimedAsync(string label, Func<Task> action)
+    {
+        var proc = System.Diagnostics.Process.GetCurrentProcess();
+        var before = TakePerfSnapshot(proc);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try { await action(); }
+        finally { sw.Stop(); EmitPerf(label, sw.ElapsedMilliseconds, proc, before); }
+    }
+
+    /// <summary>
+    /// One full compaction after a batch. Parsing every database file leaves a large
+    /// amount of transient garbage that no gen2 collection ever reclaims on its own
+    /// (a field report showed GC 16/3/0 with heap 351 MB but a 1537 MB working set),
+    /// so the peak stays committed and stalls a machine already low on headroom.
+    /// </summary>
+    private void CompactMemory(string label)
+    {
+        var proc = System.Diagnostics.Process.GetCurrentProcess();
+        proc.Refresh();
+        var wsBefore = proc.WorkingSet64 / 1048576;
+        var heapBefore = GC.GetTotalMemory(false) / 1048576;
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+            System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        sw.Stop();
+
+        proc.Refresh();
+        AppendLog(
+            $"[PERF] compact ({label}): {sw.ElapsedMilliseconds} ms | " +
+            $"heap {heapBefore} -> {GC.GetTotalMemory(false) / 1048576} MB | " +
+            $"ws {wsBefore} -> {proc.WorkingSet64 / 1048576} MB");
     }
 
     /// <summary>
