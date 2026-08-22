@@ -97,7 +97,7 @@ public sealed class MainForm : Form
     private readonly SplitContainer _mainSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
     private readonly SplitContainer _treeSplit = new() { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal };
     private readonly TreeView _modTree = new() { Dock = DockStyle.Fill, ShowNodeToolTips = true, CheckBoxes = false };
-    private readonly Panel _columnHeader = new() { Dock = DockStyle.Top, Height = 26 };
+    private readonly Panel _columnHeader = new() { Dock = DockStyle.Top };
     private readonly Panel _detailPanel = new() { Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle };
     private readonly FlowLayoutPanel _detailLayout = new()
     {
@@ -392,6 +392,7 @@ public sealed class MainForm : Form
 
         // Ensure column header is visible with proper background
         _columnHeader.BackColor = SystemColors.Control;
+        _columnHeader.Height = Font.Height + 10;
 
         // Initialize log level combo
         foreach (var level in Enum.GetValues<LogLevel>())
@@ -513,7 +514,7 @@ public sealed class MainForm : Form
             // The conflict map is O(N^2), so it is built off the UI thread together with the scan
             var (result, map) = await Task.Run(() =>
             {
-                var scanned = _scanEngine.Scan(_modsPathTextBox.Text, AppendLog, UpdateProgress, null, includeDisabled);
+                var scanned = _scanEngine.Scan(_modsPathTextBox.Text, ScanLog, UpdateProgress, null, includeDisabled);
                 return (scanned, scanned.BuildConflictMap());
             });
 
@@ -1091,11 +1092,12 @@ public sealed class MainForm : Form
 
             int colsWidth = ColumnTypes.Length * ColWidth + TotalColWidth;
             int colX = Math.Max(120, _modTree.Width - colsWidth - 8);
-            int y = (_columnHeader.Height - 16) / 2;
+            int textH = Font.Height;
+            int y = Math.Max(0, (_columnHeader.Height - textH) / 2);
 
             using var headerFont = new Font(Font.FontFamily, Font.Size - 0.5f, FontStyle.Bold);
             TextRenderer.DrawText(e.Graphics, L.T(_currentLang, "ColModName"), headerFont,
-                new Rectangle(4, y, colX - 8, 16), SystemColors.ControlText,
+                new Rectangle(4, y, colX - 8, textH), SystemColors.ControlText,
                 TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
 
             for (int i = 0; i < ColumnTypes.Length; i++)
@@ -1104,7 +1106,7 @@ public sealed class MainForm : Form
                 if (colLeft < 0 || colLeft > _columnHeader.Width) continue;
 
                 TextRenderer.DrawText(e.Graphics, ColumnTypes[i].ToString(), headerFont,
-                    new Rectangle(colLeft, y, ColWidth - 2, 16), SystemColors.ControlText,
+                    new Rectangle(colLeft, y, ColWidth - 2, textH), SystemColors.ControlText,
                     TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
             }
 
@@ -1112,7 +1114,7 @@ public sealed class MainForm : Form
             if (totalLeft < _columnHeader.Width)
             {
                 TextRenderer.DrawText(e.Graphics, L.T(_currentLang, "ColTotal"), headerFont,
-                    new Rectangle(totalLeft, y, TotalColWidth - 2, 16), SystemColors.ControlText,
+                    new Rectangle(totalLeft, y, TotalColWidth - 2, textH), SystemColors.ControlText,
                     TextFormatFlags.Right | TextFormatFlags.EndEllipsis);
             }
 
@@ -2372,17 +2374,22 @@ public sealed class MainForm : Form
     /// compatibility with 33 existing call sites; internally it routes to Log.Info("UI", msg).
     /// Lines are buffered and flushed on a timer to avoid serializing background scans.
     /// </summary>
+    /// <summary>
+    /// Scan chatter: one line per file is useful when diagnosing, useless otherwise,
+    /// so only the notable lines stay at Info.
+    /// </summary>
+    private void ScanLog(string msg)
+    {
+        if (msg.StartsWith("[SKIP]") || msg.StartsWith("[DEBUG]") || msg.StartsWith("[PARSE]"))
+            Log.Debug("Scan", msg);
+        else
+            Log.Info("Scan", msg);
+    }
+
     private void AppendLog(string msg)
     {
-        // Queue to the local buffer (UI display only)
-        lock (_logBuffer)
-        {
-            if (_logBuffer.Count >= LogBufferLimit) _logBuffer.RemoveAt(0);
-            // Format matches Log output: HH:mm:ss.fff [level] [category] message
-            _logBuffer.Add($"{DateTime.Now:HH:mm:ss.fff} [Info] [UI] {msg}");
-        }
-
-        // Also write through the central Log system so it's captured in the file
+        // Only hand the line to Log: its UiSink is what fills the display buffer,
+        // so buffering here as well would print everything twice.
         Log.Info("UI", msg);
     }
 
