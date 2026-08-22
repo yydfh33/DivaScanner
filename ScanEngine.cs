@@ -1,4 +1,4 @@
-namespace DivaScanner.WinForms;
+﻿namespace DivaScanner.WinForms;
 
 using System.Collections.Concurrent;
 
@@ -34,9 +34,18 @@ public sealed class ScanEngine
     {
         var inventoryPath = Path.Combine(modsRoot, "mod_inventory.json");
         var oldInventory = InventoryStore.TryLoad(inventoryPath);
-        var oldMap = (oldInventory?.ModsRoot == modsRoot)
+        // Cached entries carry the DbKind and IDs the parser produced at the time. When the
+        // parser itself changes, an unchanged file still needs re-parsing, and (mtime, size)
+        // cannot see that -- so the schema version gates reuse alongside the mods root.
+        var staleSchema = oldInventory != null &&
+                          oldInventory.SchemaVersion != InventoryFile.CurrentSchemaVersion;
+        var oldMap = (oldInventory?.ModsRoot == modsRoot && !staleSchema)
             ? oldInventory.Entries.ToDictionary(e => e.RelativePath, StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, InventoryEntry>(StringComparer.OrdinalIgnoreCase);
+
+        if (staleSchema)
+            log($"[SCAN] Inventory schema {oldInventory!.SchemaVersion} -> " +
+                $"{InventoryFile.CurrentSchemaVersion}; re-parsing all files once.");
 
         // Load previously ignored conflicts
         var ignoredConflicts = oldInventory?.IgnoredConflicts ?? new HashSet<string>();

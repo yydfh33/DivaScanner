@@ -1,4 +1,4 @@
-using System.Text.Json.Serialization;
+﻿using System.Text.Json.Serialization;
 
 namespace DivaScanner.WinForms;
 
@@ -22,7 +22,14 @@ public enum DbIdType
 
 public sealed class InventoryFile
 {
-    public int SchemaVersion { get; set; } = 1;
+    /// <summary>
+    /// Bump whenever the parser can produce different results for an unchanged file.
+    /// A scan discards cached entries from any other version and re-parses everything;
+    /// without this, the type fix in 8970146 never reaches files the user has not touched.
+    /// </summary>
+    public const int CurrentSchemaVersion = 2;
+
+    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public string ModsRoot { get; set; } = string.Empty;
     public DateTime GeneratedAtUtc { get; set; } = DateTime.UtcNow;
     public List<InventoryEntry> Entries { get; set; } = new();
