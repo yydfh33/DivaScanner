@@ -18,9 +18,8 @@ public sealed class MainForm : Form
 
     private static bool IsChecked(TreeNode node) => node.StateImageIndex == StateChecked;
 
-    // Ignored rows get an orange bar on the left instead of relying on grey text,
-    // which is already used for disabled mods.
-    private static readonly Color IgnoredBarColor = Color.FromArgb(230, 145, 56);
+    // Strikeout font for ignored rows (grey is reserved for disabled mods)
+    private Font? _strikeoutFont;
 
     // Muted tints so the row stays readable; each conflict type gets its own.
     private static Color TypeColorOf(DbIdType type) => type switch
@@ -85,6 +84,7 @@ public sealed class MainForm : Form
     private readonly Label _batchLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 7, 3, 3) };
     private readonly Button _batchFixButton = new() { AutoSize = true, Margin = new Padding(3) };
     private readonly Button _batchIgnoreButton = new() { AutoSize = true, Margin = new Padding(3) };
+    private readonly Button _batchRestoreButton = new() { AutoSize = true, Margin = new Padding(3) };
     private readonly Button _expandAllButton = new() { AutoSize = true, Margin = new Padding(3) };
     private readonly Button _collapseAllButton = new() { AutoSize = true, Margin = new Padding(3) };
     private readonly Label _sortLabel = new() { AutoSize = true, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(3, 7, 3, 3) };
@@ -120,6 +120,7 @@ public sealed class MainForm : Form
     private readonly Label _detailStats = new() { AutoSize = true, ForeColor = Color.Gray };
     private readonly Button _fixModButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
     private readonly Button _ignoreModButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
+    private readonly Button _restoreModButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
     private readonly Button _fixSelfButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
     private readonly Button _fixOpponentButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
     private readonly Button _ignoreConflictButton = new() { AutoSize = true, Margin = new Padding(0, 0, 0, 4) };
@@ -246,6 +247,7 @@ public sealed class MainForm : Form
         _batchToolbar.Controls.Add(_batchLabel);
         _batchToolbar.Controls.Add(_batchFixButton);
         _batchToolbar.Controls.Add(_batchIgnoreButton);
+        _batchToolbar.Controls.Add(_batchRestoreButton);
         _batchToolbar.Controls.Add(_expandAllButton);
         _batchToolbar.Controls.Add(_collapseAllButton);
         _batchToolbar.Controls.Add(_viewLabel);
@@ -278,6 +280,7 @@ public sealed class MainForm : Form
         _detailLayout.Controls.Add(_detailStats);
         _detailLayout.Controls.Add(_fixModButton);
         _detailLayout.Controls.Add(_ignoreModButton);
+        _detailLayout.Controls.Add(_restoreModButton);
         _detailLayout.Controls.Add(_fixSelfButton);
         _detailLayout.Controls.Add(_fixOpponentButton);
         _detailLayout.Controls.Add(_ignoreConflictButton);
@@ -285,6 +288,9 @@ public sealed class MainForm : Form
         _detailPanel.Controls.Add(_detailLayout);
 
         // ============ Splits ============
+        // Dock space is handed out in reverse order of addition, so the Fill tree
+        // goes in first and the Top header then claims its band above it. This is
+        // the same order the working log pane uses.
         _treeSplit.Panel1.Controls.Add(_modTree);
         _treeSplit.Panel1.Controls.Add(_columnHeader);
         _columnHeader.Paint += ColumnHeader_Paint;
@@ -312,10 +318,12 @@ public sealed class MainForm : Form
         _showIgnoredCheck.CheckedChanged += ShowIgnoredCheck_Changed;
         _batchFixButton.Click += BatchFixButton_Click;
         _batchIgnoreButton.Click += BatchIgnoreButton_Click;
+        _batchRestoreButton.Click += BatchRestoreButton_Click;
         _expandAllButton.Click += ExpandAllButton_Click;
         _collapseAllButton.Click += CollapseAllButton_Click;
         _fixModButton.Click += FixModButton_Click;
         _ignoreModButton.Click += IgnoreModButton_Click;
+        _restoreModButton.Click += RestoreModButton_Click;
         _fixSelfButton.Click += FixSelfButton_Click;
         _fixOpponentButton.Click += FixOpponentButton_Click;
         _ignoreConflictButton.Click += IgnoreConflictButton_Click;
@@ -366,6 +374,12 @@ public sealed class MainForm : Form
         LoadSettings();
         ApplySplitterLayout();
         ApplyDetailLabelWidth();
+
+        // Initialize strikeout font for ignored rows
+        _strikeoutFont = new Font(_modTree.Font, FontStyle.Strikeout);
+
+        // Ensure column header is visible with proper background
+        _columnHeader.BackColor = SystemColors.Control;
     }
 
     /// <summary>
@@ -603,6 +617,10 @@ public sealed class MainForm : Form
             modNode.Tag = $"Mod|{modName}|{idCount}|{(allIgnored ? "1" : "0")}";
             if (modDisabled) modNode.ForeColor = Color.Gray;
 
+            // Ignored rows are struck through; grey is reserved for disabled mods
+            if (allIgnored && _strikeoutFont != null)
+                modNode.NodeFont = _strikeoutFont;
+
             // Add a placeholder node so the expand arrow is visible
             modNode.Nodes.Add(new TreeNode("...") { Tag = TagPlaceholder });
 
@@ -700,9 +718,14 @@ public sealed class MainForm : Form
                 // The type must be shown: the same number means different things
                 // for a texture and an object set.
                 var kid = new TreeNode(
-                    $"{(ci ? ignoredTag : "")}{detail.Type} #{detail.Id}  ⇄  {oppText}");
+                    $"{detail.Type} #{detail.Id}  ⇄  {oppText}");
                 kid.Tag = $"Conflict|{modName}|{detail.Type}|{detail.Id}|{opp}|{detail.OpponentModPath}|{(ci ? "1" : "0")}";
                 kid.StateImageIndex = IsKeyChecked(kid) ? StateChecked : StateUnchecked;
+
+                // Ignored rows are struck through; grey is reserved for disabled mods
+                if (ci && _strikeoutFont != null)
+                    kid.NodeFont = _strikeoutFont;
+
                 kids.Add(kid);
             }
 
@@ -827,6 +850,11 @@ public sealed class MainForm : Form
                 var kid = new TreeNode(label);
                 kid.Tag = $"{TagConflict}|{party.ModName}|{conflict.Type}|{conflict.Id}|{opponent?.ModName ?? ""}|{opponent?.RelativePath ?? ""}|{(ignored ? "1" : "0")}";
                 if (isBase) kid.ForeColor = Color.Gray;
+
+                // Ignored rows are struck through; grey is reserved for disabled mods
+                if (ignored && !isBase && _strikeoutFont != null)
+                    kid.NodeFont = _strikeoutFont;
+
                 kid.StateImageIndex = IsKeyChecked(kid) ? StateChecked : StateUnchecked;
                 kids.Add(kid);
             }
@@ -1067,9 +1095,23 @@ public sealed class MainForm : Form
     {
         try
         {
-            // The system draws the row itself; only the column strip on the right
-            // is ours. Hand-drawing the triangle and checkbox made them overlap.
-            e.DrawDefault = true;
+            if (e.Node == null) return;
+
+            // Multi-select rows need custom background since DrawDefault is drawn after our code
+            if (_selectedRows.Contains(e.Node) && e.Node != _modTree.SelectedNode)
+            {
+                e.DrawDefault = false;
+                using var bg = new SolidBrush(SystemColors.Highlight);
+                e.Graphics.FillRectangle(bg, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, e.Node.Text, _modTree.Font, e.Bounds,
+                    SystemColors.HighlightText, TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            }
+            else
+            {
+                // The system draws the row itself; only the column strip on the right
+                // is ours. Hand-drawing the triangle and checkbox made them overlap.
+                e.DrawDefault = true;
+            }
 
             if (e.Node == null) return;
             var tags = ParseNodeTag(e.Node);
@@ -1719,8 +1761,10 @@ public sealed class MainForm : Form
             _detailStats.Text = string.Format(L.T(_currentLang, "DetailModStats"), cc);
             _fixModButton.Text = L.T(_currentLang, "FixThisMod");
             _fixModButton.Visible = true; _fixModButton.Enabled = !ignored;
-            _ignoreModButton.Text = ignored ? L.T(_currentLang, "Restore") : L.T(_currentLang, "IgnoreThisMod");
-            _ignoreModButton.Visible = true;
+            _ignoreModButton.Text = L.T(_currentLang, "IgnoreThisMod");
+            _ignoreModButton.Visible = !ignored; _ignoreModButton.Enabled = !ignored;
+            _restoreModButton.Text = L.T(_currentLang, "Restore");
+            _restoreModButton.Visible = ignored; _restoreModButton.Enabled = ignored;
             _fixSelfButton.Visible = false;
             _fixOpponentButton.Visible = false;
             _ignoreConflictButton.Visible = false;
@@ -1780,12 +1824,15 @@ public sealed class MainForm : Form
             _detailStats.Text = string.Format(L.T(_currentLang, "DetailConflictStats"), mn, opp);
             _fixModButton.Visible = false;
             _ignoreModButton.Visible = false;
+            _restoreModButton.Visible = false;
             _fixSelfButton.Text = L.T(_currentLang, "FixSelf");
             _fixSelfButton.Visible = true; _fixSelfButton.Enabled = !ignored;
             _fixOpponentButton.Text = L.T(_currentLang, "FixOpponent");
             _fixOpponentButton.Visible = true; _fixOpponentButton.Enabled = !ignored;
-            _ignoreConflictButton.Visible = !ignored;
-            _restoreButton.Visible = ignored;
+            _ignoreConflictButton.Text = L.T(_currentLang, "IgnoreConflict");
+            _ignoreConflictButton.Visible = !ignored; _ignoreConflictButton.Enabled = !ignored;
+            _restoreButton.Text = L.T(_currentLang, "Restore");
+            _restoreButton.Visible = ignored; _restoreButton.Enabled = ignored;
         }
         catch (Exception ex)
         {
@@ -1800,6 +1847,7 @@ public sealed class MainForm : Form
         _detailStats.Text = "";
         _fixModButton.Visible = false;
         _ignoreModButton.Visible = false;
+        _restoreModButton.Visible = false;
         _fixSelfButton.Visible = false;
         _fixOpponentButton.Visible = false;
         _ignoreConflictButton.Visible = false;
@@ -1897,10 +1945,18 @@ public sealed class MainForm : Form
         var tags = ParseNodeTag(_modTree.SelectedNode);
         if (tags[0] != TagMod) return;
         var mn = tags[1];
-        // Read the real state instead of guessing from the button caption, which is localized
-        var ignoring = !(_currentResult?.Inventory.IgnoredConflicts ?? new()).Contains(IgnoredModKey(mn));
-        AppendLog(ignoring ? $"[IGNORE] Mod '{mn}'" : $"[RESTORE] Mod '{mn}'");
-        ApplyIgnoreChange(new[] { IgnoredModKey(mn) }, ignoring);
+        AppendLog($"[IGNORE] Mod '{mn}'");
+        ApplyIgnoreChange(new[] { IgnoredModKey(mn) }, true);
+    }
+
+    private void RestoreModButton_Click(object? sender, EventArgs e)
+    {
+        if (_modTree.SelectedNode == null) return;
+        var tags = ParseNodeTag(_modTree.SelectedNode);
+        if (tags[0] != TagMod) return;
+        var mn = tags[1];
+        AppendLog($"[RESTORE] Mod '{mn}'");
+        ApplyIgnoreChange(new[] { IgnoredModKey(mn) }, false);
     }
 
     private void FixSelfButton_Click(object? sender, EventArgs e) => _ = FixConflict(true);
@@ -1990,8 +2046,37 @@ public sealed class MainForm : Form
     {
         _batchFixButton.Text = $"{L.T(_currentLang, "BatchFix")} ({_checkedCount})";
         _batchIgnoreButton.Text = $"{L.T(_currentLang, "BatchIgnore")} ({_checkedCount})";
+        _batchRestoreButton.Text = L.T(_currentLang, "BatchRestore");
+
+        if (_checkedCount == 0)
+        {
+            // No selections: disable both ignore/restore
+            _batchFixButton.Enabled = false;
+            _batchIgnoreButton.Enabled = false;
+            _batchRestoreButton.Enabled = false;
+            return;
+        }
+
+        // Count how many checked conflicts are ignored vs not ignored
+        var ignoredSet = _currentResult?.Inventory.IgnoredConflicts ?? new();
+        int ignoredCount = 0, notIgnoredCount = 0;
+
+        foreach (var (modName, type, id) in _checkedKeys)
+        {
+            if (string.Equals(modName, ScanEngine.BaseGameName, StringComparison.Ordinal))
+                continue;
+
+            var key = IgnoredConflictKey(modName, type.ToString(), id);
+            if (ignoredSet.Contains(key))
+                ignoredCount++;
+            else
+                notIgnoredCount++;
+        }
+
+        // Enable/disable buttons based on selection state
         _batchFixButton.Enabled = _checkedCount > 0;
-        _batchIgnoreButton.Enabled = _checkedCount > 0;
+        _batchIgnoreButton.Enabled = notIgnoredCount > 0;
+        _batchRestoreButton.Enabled = ignoredCount > 0;
     }
 
     private int CountCheckedConflicts()
@@ -2092,6 +2177,22 @@ public sealed class MainForm : Form
         }
 
         ApplyIgnoreChange(keys, true);
+    }
+
+    private void BatchRestoreButton_Click(object? sender, EventArgs e)
+    {
+        var conflicts = GetCheckedConflicts();
+        if (conflicts.Count == 0) return;
+
+        // One load/save for the whole batch rather than a file round trip per conflict
+        var keys = new List<string>(conflicts.Count);
+        foreach (var (modName, type, id) in conflicts)
+        {
+            keys.Add(IgnoredConflictKey(modName, type.ToString(), id));
+            AppendLog($"[RESTORE] {type}#{id} in {modName}");
+        }
+
+        ApplyIgnoreChange(keys, false);
     }
 
     private void ExpandAllButton_Click(object? sender, EventArgs e)
@@ -2247,6 +2348,7 @@ public sealed class MainForm : Form
         _scanButton.Enabled = !busy;
         _batchFixButton.Enabled = !busy && _checkedCount > 0;
         _batchIgnoreButton.Enabled = !busy && _checkedCount > 0;
+        _batchRestoreButton.Enabled = !busy && _checkedCount > 0;
         _sortCombo.Enabled = !busy;
         _viewByModRadio.Enabled = !busy;
         _viewByIdRadio.Enabled = !busy;
@@ -2372,6 +2474,7 @@ public sealed class MainForm : Form
         _viewByIdRadio.Text = L.T(_currentLang, "ViewById");
         _fixModButton.Text = L.T(_currentLang, "FixThisMod");
         _ignoreModButton.Text = L.T(_currentLang, "IgnoreThisMod");
+        _restoreModButton.Text = L.T(_currentLang, "Restore");
         _fixSelfButton.Text = L.T(_currentLang, "FixSelf");
         _fixOpponentButton.Text = L.T(_currentLang, "FixOpponent");
         _ignoreConflictButton.Text = L.T(_currentLang, "IgnoreConflict");
