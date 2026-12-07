@@ -402,7 +402,7 @@ public sealed class MainForm : Form
     // so expanding everything cost one pass per node -- 61 million comparisons here.
     private Dictionary<(DbIdType Type, int Id), ConflictItem>? _conflictById;
     private string _inventoryPath = string.Empty;
-    private UiLanguage _currentLang = UiLanguage.ZhCn;
+    private UiLanguage _currentLang = UiLanguage.EnUs;
     private bool _suppressSortEvent;
 
     // Log buffering: the scan produces one line per file, far faster than a text box can render
