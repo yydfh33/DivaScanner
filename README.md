@@ -1,42 +1,28 @@
 # DivaScanner — Project DIVA Mod Conflict Scanner
 
 ![License](https://img.shields.io/badge/license-MIT-blue)
-![Version](https://img.shields.io/badge/version-0.2.0--beta-orange)
+![Version](https://img.shields.io/badge/version-0.3.0-blue)
 
-> ### ⚠️ Upgrading from v0.1.0-beta
-> v0.1.0-beta could **corrupt your mod files** when repairing. If you ever ran a repair with it,
-> follow the check-and-restore steps in the
-> [v0.2.0-beta release notes](https://github.com/yydfh33/DivaScanner/releases/tag/v0.2.0-beta)
-> before using this version. v0.2.0-beta cannot cause that damage.
-
-DivaScanner is a mod conflict scanner for **Project DIVA**. It scans a mods folder, detects ID
-collisions between mods (ObjectSet / Object / Texture / Sprite / Aet), and can resolve them with
-a single click.
+DivaScanner is a mod conflict scanner and repair tool for **Project DIVA Mega Mix+**. It scans your `mods` folder, detects ID collisions and file overrides across mods, and resolves conflicts safely with backups and rollback.
 
 ---
 
 ## Features
 
-- **Fast scanning** — parses `_db.bin` files and reports conflicts across all five ID types
-- **Safe repair** — assigns a free ID and rewrites the file, one conflict at a time or in bulk
-- **Refuses mismatched writes** — a repair is rejected outright when the target file is not the
-  kind that ID lives in, leaving the file byte-for-byte untouched
-- **Verified writes with rollback** — every saved file is reloaded and checked; on failure it is
-  restored from its `.bak` and an error is reported, so a repair can never silently break a file
-- **Incremental rescans** — unchanged files are reused from the cache, which is invalidated
-  automatically whenever the parser changes
-- **Multi-language UI** — Chinese (Simplified/Traditional), English, Japanese, Korean, French,
-  Spanish, Italian
-- **Multi-select** — checkbox selection in the tree, with the same ID cascading automatically
-- **Ignore management** — ignore a whole mod or a single conflict; the choice is persisted
-- **config.toml aware** — reads each mod's `config.toml` to detect the disabled state
+- **ID clashes (`ID 冲突`)** — Detects collisions across `ObjectSet`, `ObjectSetName`, `Texture`, `Sprite`, `SpriteImage`, `Module`, `Customize`, `Costume·<character>`, and `Item·<character>`. Ignores exact base-game copies, and supports `By mod` / `By ID` views, type filters, and search.
+- **Files overridden or missing (`文件覆盖与缺失`)** — Lists shared file overrides by file or by mod (respecting DivaModLoader `priority`, `include`, and Steam language directories), base-game overrides, missing referenced files, broken module load chains, and missing `_FT` images for Future Tone Customization.
+- **Safe repair & coexistence** — Supports single (`Repair this mod`, `Repair opponent`) and batch repair (`Batch repair`), mod protection (`Protect this mod (others move instead)`), linked `Module` / `Costume` / `Item` / `Customize` ID renumbering (updating `ITM_IMG`, `MD_IMG`, and `photo_print` stamps), `Texture` ID repair that rewrites object-set archive references, and duplicate-mod review with coexistence (`Make both work`).
+- **Backups & restore (`Restore backups`)** — Creates `.bak` backups before the first modification, verifies every write with automatic rollback on failure, and provides an in-app **Restore backups** window supporting per-repair or per-file rollback.
+- **Incremental rescans** — Unchanged files are reused from the cache, which is invalidated automatically whenever the parser changes.
+- **Multi-language UI** — Chinese (Simplified/Traditional), English, Japanese, Korean, French, Spanish, Italian.
+- **Ignore management & `config.toml` awareness** — Reads `config.toml` (`enabled`, `priority`, `include`) and lets you ignore a whole mod or a single conflict/file row.
 
 ---
 
 ## Download
 
 1. Go to the [Releases](https://github.com/yydfh33/DivaScanner/releases) page
-2. Download the latest `DivaScanner-vX.X.X-beta.zip`
+2. Download `DivaScanner-v0.3.0.zip`
 3. Extract anywhere and run `DivaScanner.WinForms.exe` — **no installation required**
 
 > **Requirement:** [.NET 8 Desktop Runtime (Windows)](https://dotnet.microsoft.com/download/dotnet/8.0)
@@ -46,21 +32,15 @@ a single click.
 
 ## Usage
 
-1. Click **Browse...** and select your Project DIVA `Mods` folder
+1. Click **Select Mods Folder** and select your Project DIVA `mods` folder
 2. Click **Start Scan** and wait for it to finish
-3. The tree on the left lists every mod that takes part in a conflict:
-   - Expand a mod to see the conflicting IDs and the opposing mods
-   - Use the checkboxes to select several conflicts for a bulk action
-   - Conflicts sharing the same `(Type, ID)` are selected together automatically
-4. Right-click a conflict node to:
-   - **Repair this mod** — change this mod's ID and leave the opponent alone
-   - **Repair opponent** — change the other mod's ID instead
-   - **Ignore this conflict** — skip it for now
-5. The toolbar offers **Bulk Repair** and **Bulk Ignore** for multi-selection
-6. Click **Generate Report** to write `mod_id_report.txt` into the mods folder
+3. Inspect the two tabs:
+   - **ID clashes**: Switch between `By mod` and `By ID` views, filter by ID type or search, tick rows for batch actions, or right-click to **Repair this mod**, **Repair opponent**, **Protect this mod (others move instead)**, or **Ignore**
+   - **Files overridden or missing**: Switch between `By file` and `By mod` views to inspect shared file overrides in DivaModLoader load order, base-game overrides, missing referenced files, broken module load chains, and `_FT` image fixes
+4. Use **Batch repair** or **Batch Ignore** from the toolbar for ticked rows, or open **Restore backups** to roll back per repair or per file
+5. Click **Export Report** to write `mod_id_report.txt` into the `mods` folder
 
-Every repair backs the file up as `<name>.bak` before the first change, so the original is always
-recoverable.
+Every repair backs each modified file up as `<name>.bak` before the first change, so the original file is always recoverable.
 
 ---
 
@@ -68,9 +48,10 @@ recoverable.
 
 | Option | Meaning |
 |---|---|
-| ☑ Include disabled mods | Also scan mods whose `config.toml` says `enabled = false` |
-| ☑ Show ignored | Show mods and conflicts that have been ignored (greyed out) |
-| 🌐 Expand all / Collapse all | Expand or collapse every mod node at once |
+| ☑ Disabled(config.toml) | Also scan mods whose `config.toml` says `enabled = false` |
+| ☑ Ignore rows identical to the game's own | Do not count entries copied unchanged from the base game |
+| ☑ Show ignored | Show mods, conflicts, and file rows that have been ignored |
+| 🌐 Expand All / Collapse All | Expand or collapse every tree node at once |
 
 ---
 
@@ -89,12 +70,17 @@ recoverable.
 
 ---
 
+## Technical reference
+
+See [docs/diva-file-formats.md](docs/diva-file-formats.md) for DivaModLoader path resolution, Project DIVA database and container formats, and conflict impact rules.
+
+---
+
 ## Built with
 
 - **.NET 8** / **C# 12**
 - **Windows Forms**
-- **[MikuMikuLibrary](https://github.com/blueskythlikesclouds/MikuMikuLibrary)** — reads and writes
-  the Project DIVA `_db.bin` formats
+- **[MikuMikuLibrary](https://github.com/blueskythlikesclouds/MikuMikuLibrary)** — reads and writes Project DIVA database and archive formats
 
 ---
 
@@ -128,35 +114,26 @@ Bugs and feature requests are welcome on the [Issues](https://github.com/yydfh33
 
 # 中文说明
 
-> ### ⚠️ 从 v0.1.0-beta 升级
-> v0.1.0-beta 在执行修复时**可能损毁 mod 文件**。如果你曾用它修复过，请先按
-> [v0.2.0-beta 发布说明](https://github.com/yydfh33/DivaScanner/releases/tag/v0.2.0-beta)
-> 中的自查与恢复步骤处理，再使用本版本。v0.2.0-beta 不会再造成该损坏。
-
-DivaScanner 是专为 **Project DIVA** 制作的 Mod 冲突扫描工具，能够扫描 Mod 目录，检测不同 Mod
-之间的 ID 冲突（ObjectSet / Object / Texture / Sprite / Aet），并提供一键修复功能。
+DivaScanner 是专为 **Project DIVA Mega Mix+** 制作的 Mod 冲突扫描与修复工具，能够扫描 Mods 目录，检测不同 Mod 之间的 ID 冲突以及文件覆盖与缺失情况，并在 `.bak` 备份与写入校验保护下完成更换 ID 或还原。
 
 ---
 
 ## 功能特性
 
-- **快速扫描** — 解析 `_db.bin` 文件，识别全部 5 种 ID 类型的冲突
-- **安全修复** — 自动分配空闲 ID 并替换，支持单个修复或批量修复
-- **拒绝类型不符的写入** — 目标文件若不是该 ID 所属的类型，修复会被直接拒绝，文件一字节不变
-- **写入校验与回滚** — 每次保存后都会重新载入检查，失败则从 `.bak` 恢复并报错，修复不会悄无声息地
-  弄坏文件
-- **增量重扫** — 未改动的文件复用缓存；解析器一旦变更，缓存自动失效
-- **多语言界面** — 中文（简/繁）、英文、日文、韩文、法文、西班牙文、意大利文
-- **多选操作** — TreeView 复选框支持批量勾选，相同 ID 自动级联选中
-- **忽略管理** — 可忽略特定 Mod 或单个冲突，配置持久化保存
-- **config.toml 识别** — 自动读取 Mod 目录下的 `config.toml` 以识别禁用状态
+- **ID 冲突检测（ID 冲突）** — 支持检测 `ObjectSet`、`ObjectSetName`、`Texture`、`Sprite`、`SpriteImage`、`Module`、`Customize`、`Costume·<角色>`、`Item·<角色>` 的 ID 冲突；自动忽略与游戏本体完全相同的副本，支持 `按Mod` / `按ID` 视图、类型筛选与搜索。
+- **文件覆盖与缺失检测（文件覆盖与缺失）** — 支持按文件或按 Mod 列出共用路径的文件覆盖情况（遵循 DivaModLoader 的 `priority`、`include` 与 Steam 语言目录规则）、与游戏本体同路径的文件、被引用但缺失的文件、加载链不完整的 `Module`，以及 `Future Tone Customization` 缺少 `_FT` 图的情况。
+- **安全修复与共存** — 支持通过 **修复自身**、**修复对方** 与 **批量修复** 更换 ID，支持 **保护此 mod（冲突由对方修改）**；更换 `Module`、`Costume·<角色>`、`Item·<角色>`、`Customize` ID 时联动更新 `ITM_IMG`、`MD_IMG` 与 `photo_print` 贴纸；修复 `Texture` ID 时同步改写模型压缩包引用；支持在核实窗口中判定重复 Mod 共存（**更换一方的 ID，两个都保留**）。
+- **备份与还原（还原备份）** — 首次修改前自动创建 `.bak` 备份，每次写入后重新读取校验，失败时自动回滚；内置 **还原备份** 窗口支持按一次修复或按单个文件还原。
+- **增量重扫** — 未改动的文件复用缓存；解析器变更时缓存自动失效。
+- **多语言界面** — 中文（简/繁）、英文、日文、韩文、法文、西班牙文、意大利文。
+- **忽略管理与 `config.toml` 识别** — 自动读取 `config.toml`（`enabled`、`priority`、`include`），支持忽略整个 Mod、单条冲突或文件页条目，并支持随时取消忽略。
 
 ---
 
 ## 下载与安装
 
 1. 前往 [Releases](https://github.com/yydfh33/DivaScanner/releases) 页面
-2. 下载最新版 `DivaScanner-vX.X.X-beta.zip`
+2. 下载 `DivaScanner-v0.3.0.zip`
 3. 解压到任意目录，运行 `DivaScanner.WinForms.exe` 即可，**无需安装**
 
 > **依赖**：需要安装 [.NET 8 Desktop Runtime (Windows)](https://dotnet.microsoft.com/download/dotnet/8.0)。
@@ -166,20 +143,15 @@ DivaScanner 是专为 **Project DIVA** 制作的 Mod 冲突扫描工具，能够
 
 ## 使用说明
 
-1. 点击 **浏览...** 选择你的 Project DIVA `Mods` 目录
+1. 点击 **选择 Mods 目录**，选中 Project DIVA 的 `mods` 文件夹
 2. 点击 **开始扫描**，等待扫描完成
-3. 左侧树状列表将显示所有存在冲突的 Mod：
-   - 展开 Mod 节点可查看具体冲突的 ID 和对手 Mod
-   - 勾选复选框可选中多个冲突进行批量操作
-   - 相同 `(Type, ID)` 的冲突会自动级联选中
-4. 右键点击冲突节点可：
-   - **修复自身** — 修改当前 Mod 的 ID，保留对手不变
-   - **修复对手** — 修改对手 Mod 的 ID
-   - **忽略此冲突** — 暂时跳过该冲突
-5. 工具栏提供 **批量修复** / **批量忽略** 按钮，支持多选操作
-6. 点击 **生成报告** 可导出 `mod_id_report.txt` 到 Mods 目录
+3. 在两个页面中查看扫描结果：
+   - **ID 冲突**：切换 `按Mod` / `按ID` 视图，按类型筛选或搜索；勾选复选框执行批量操作，或右键菜单选择 **修复自身**、**修复对方**、**保护此 mod（冲突由对方修改）** 或 **忽略此冲突**
+   - **文件覆盖与缺失**：切换 `按文件` / `按Mod` 视图，查看按 DivaModLoader 加载顺序排列的共用路径覆盖、与游戏本体同路径的文件、缺失文件、加载链不完整的 `Module` 以及 `_FT` 图补全项
+4. 工具栏提供 **批量修复**、**批量忽略** 与 **还原备份** 按钮，可按一次修复或按单个文件还原 `.bak` 备份
+5. 点击 **生成汇总报告** 可将 `mod_id_report.txt` 写入 Mods 目录
 
-每次修复前都会把文件备份为 `<名称>.bak`（仅首次），原始文件始终可恢复。
+每次修复前都会把被修改的文件备份为 `<名称>.bak`（仅在第一次修改前备份），原始文件始终可还原。
 
 ---
 
@@ -187,9 +159,16 @@ DivaScanner 是专为 **Project DIVA** 制作的 Mod 冲突扫描工具，能够
 
 | 选项 | 说明 |
 |---|---|
-| ☑ 含禁用Mod | 勾选后扫描包含 `config.toml` 中 `enabled = false` 的 Mod |
-| ☑ 显示忽略项 | 勾选后显示已忽略的 Mod / 冲突（灰色显示） |
-| 🌐 全部展开 / 全部折叠 | 快速展开或折叠所有 Mod 节点 |
+| ☑ 含禁用Mod | 勾选后一并扫描 `config.toml` 中 `enabled = false` 的 Mod |
+| ☑ 忽略与游戏本体相同的条目 | 勾选后不将与游戏本体完全相同的条目计入冲突 |
+| ☑ 显示忽略项 | 勾选后显示已忽略的 Mod、冲突与文件页条目 |
+| 🌐 全部展开 / 全部折叠 | 一键展开或折叠列表中的全部节点 |
+
+---
+
+## 技术参考
+
+有关 DivaModLoader 路径解析、游戏数据库与容器格式以及冲突影响判定，请参阅 [docs/diva-file-formats.md](docs/diva-file-formats.md)。
 
 ---
 
@@ -197,8 +176,7 @@ DivaScanner 是专为 **Project DIVA** 制作的 Mod 冲突扫描工具，能够
 
 - **.NET 8** / **C# 12**
 - **Windows Forms**
-- **[MikuMikuLibrary](https://github.com/blueskythlikesclouds/MikuMikuLibrary)** — 用于读写
-  Project DIVA 的 `_db.bin` 文件格式
+- **[MikuMikuLibrary](https://github.com/blueskythlikesclouds/MikuMikuLibrary)** — 用于读写 Project DIVA 的数据库与压缩包格式
 
 ---
 
@@ -222,6 +200,6 @@ MIT — 详见 [LICENSE](LICENSE)。
 
 ---
 
-## 问题反馈
+## 反馈
 
 如有 Bug 或功能建议，欢迎前往 [Issues](https://github.com/yydfh33/DivaScanner/issues) 提交。

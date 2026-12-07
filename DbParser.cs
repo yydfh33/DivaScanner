@@ -1,13 +1,35 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Text;
 
 namespace DivaScanner.WinForms;
+
+/// <summary>
+/// One database entry's text, kept twice over: <c>Full</c> is every field but the Id, so two
+/// entries that match on it are the same entry; <c>Identity</c> is only the fields naming the
+/// asset slot, so entries matching on it describe the same asset even when the rest differs.
+/// The text itself is kept rather than a hash of it -- a hash can collide, and a collision here
+/// would silently drop a real conflict, which is the one outcome this comparison exists to
+/// prevent. It also lets the entries be shown to the user side by side.
+/// </summary>
+/// <param name="Files">
+/// The archive this entry stands for, so two mods holding the same entry can still be told apart
+/// when what they ship under it differs. Empty when the entry names no file of its own.
+/// </param>
+public readonly record struct EntryFingerprint(string Full, string Identity, string Files = "");
 
 public sealed class DbParseOutcome
 {
     public DbKind Kind { get; set; }
     public DbIdSets IdSets { get; set; } = new();
     public string? Error { get; set; }
+    /// <summary>
+    /// Per-entry hashes, filled only when the caller asks. <c>Full</c> covers every field but
+    /// the Id, so an entry equal to the base game's is a verbatim copy. <c>Identity</c> covers
+    /// only the name and archive name, which say which asset slot the entry occupies: an entry
+    /// that keeps the vanilla identity but changes the rest is replacing that asset on purpose,
+    /// while one that differs in identity too has landed on a vanilla ID by accident.
+    /// </summary>
+    public Dictionary<(DbIdType Type, int Id), EntryFingerprint>? Fingerprints { get; set; }
 }
 
 /// <summary>
@@ -26,7 +48,7 @@ public sealed class DbParser
     {
         _assembly = Assembly.Load("MikuMikuLibrary");
         _binaryFileType = _assembly.GetTypes().FirstOrDefault(t => t.Name == "BinaryFile")
-            ?? throw new InvalidOperationException("Could not find BinaryFile type in MikuMikuLibrary");
+            ?? throw new InvalidOperationException("在 MikuMikuLibrary 中找不到 BinaryFile 类型");
 
         var allLoadMethods = _binaryFileType.GetMethods(BindingFlags.Public | BindingFlags.Static)
             .Where(m => m.Name == "Load" && m.IsGenericMethodDefinition)
@@ -48,19 +70,24 @@ public sealed class DbParser
             });
     }
 
-    public DbParseOutcome Parse(string filePath)
+    public DbParseOutcome Parse(string filePath, bool withFingerprints = false)
     {
         // Custom streaming parser (zero full-object allocation).
         // MML fallback also reads from the same stream if needed.
         var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read);
         try
         {
-            var result = TryParseStreaming(fs);
-            if (result != null)
-                return result;
+            // The streaming reader collects IDs only, so it cannot answer a fingerprint
+            // request; go straight to MML when the caller needs one.
+            if (!withFingerprints)
+            {
+                var result = TryParseStreaming(fs);
+                if (result != null)
+                    return result;
+            }
 
             // Fallback: use MML streaming load but dispose aggressively
-            return ParseMmlFallback(fs, filePath);
+            return ParseMmlFallback(fs, filePath, withFingerprints);
         }
         finally
         {
@@ -71,14 +98,17 @@ public sealed class DbParser
     /// <summary>
     /// Parse from an already-open stream, e.g. an entry inside a CPK archive.
     /// </summary>
-    public DbParseOutcome Parse(Stream stream, string displayName)
+    public DbParseOutcome Parse(Stream stream, string displayName, bool withFingerprints = false)
     {
-        var result = TryParseStreaming(stream);
-        if (result != null)
-            return result;
+        if (!withFingerprints)
+        {
+            var result = TryParseStreaming(stream);
+            if (result != null)
+                return result;
+        }
 
         stream.Position = 0;
-        return ParseMmlFallback(stream, displayName);
+        return ParseMmlFallback(stream, displayName, withFingerprints);
     }
 
     /// <summary>
@@ -187,8 +217,7 @@ public sealed class DbParser
             var objCount = reader.ReadInt32();
             for (int j = 0; j < objCount; j++)
             {
-                var objId = reader.ReadUInt32();
-                idSets.ObjectIds.Add((int)objId);
+                reader.ReadUInt32(); // objId, intentionally not collected
                 SkipLengthPrefixedString(reader); // Name
             }
         }
@@ -227,15 +256,15 @@ public sealed class DbParser
 
             SkipLengthPrefixedString(reader); // Name
 
-            // Skip the child entries without recording them: their IDs are indexes
-            // within the set starting at 0, so treating them as global IDs would
-            // report a clash for every mod that merely references the same set.
+            // The children are the sprites of the set, and their IDs are game-wide -- new-style mods
+            // number them with the MurmurHash of the name. An earlier note here called them
+            // per-set indexes starting at 0; the files say otherwise (446895492 in Bloom).
             try
             {
                 var childCount = reader.ReadInt32();
                 for (int j = 0; j < childCount; j++)
                 {
-                    reader.ReadUInt32(); // child Id, intentionally not collected
+                    idSets.SpriteImageIds.Add(unchecked((int)reader.ReadUInt32()));
                     SkipLengthPrefixedString(reader); // Name
                 }
             }
@@ -260,10 +289,10 @@ public sealed class DbParser
     /// Fallback: uses MML's Load<T>(Stream, bool) via reflection.
     /// The MML object is disposed immediately after ID extraction.
     /// </summary>
-    private DbParseOutcome ParseMmlFallback(Stream stream, string filePath)
+    private DbParseOutcome ParseMmlFallback(Stream stream, string filePath, bool withFingerprints = false)
     {
         if (_streamLoadMethod == null)
-            return new DbParseOutcome { Error = "No MML stream Load method available" };
+            return new DbParseOutcome { Error = "MikuMikuLibrary 没有可用的流式 Load 方法" };
 
         stream.Position = 0; // Reset for MML re-read
 
@@ -271,16 +300,20 @@ public sealed class DbParser
         {
             (Kind: DbKind.ObjectDatabase, TypeName: "ObjectDatabase"),
             (Kind: DbKind.TextureDatabase, TypeName: "TextureDatabase"),
-            (Kind: DbKind.SpriteDatabase, TypeName: "SpriteDatabase"),
-            (Kind: DbKind.AetDatabase, TypeName: "AetDatabase")
+            (Kind: DbKind.SpriteDatabase, TypeName: "SpriteDatabase")
         };
 
         // When the name states the kind, that is the only reader worth running:
         // trying the others in turn is what mis-typed most of the mod files.
         var declared = KindFromFileName(filePath);
-        var candidates = declared == DbKind.Unknown
-            ? all
-            : all.Where(c => c.Kind == declared).ToArray();
+
+        // A name we do not recognise is a kind we do not handle -- auth_3d and aet databases,
+        // mostly. Trying all three readers on them and recording the three failures made 46
+        // entries look broken when nothing was wrong, which buried the six that were.
+        if (declared == DbKind.Unknown)
+            return new DbParseOutcome { Kind = DbKind.Unknown };
+
+        var candidates = all.Where(c => c.Kind == declared).ToArray();
 
         var errors = new List<string>();
         foreach (var candidate in candidates)
@@ -298,6 +331,11 @@ public sealed class DbParser
 
                 var outcome = new DbParseOutcome { Kind = candidate.Kind };
                 ExtractIds(dbObject, candidate.Kind, outcome.IdSets);
+                if (withFingerprints)
+                {
+                    outcome.Fingerprints = new Dictionary<(DbIdType Type, int Id), EntryFingerprint>();
+                    ExtractFingerprints(dbObject, candidate.Kind, outcome.Fingerprints);
+                }
 
                 // A permissive reader can succeed into an empty structure; that is a
                 // failed identification, not an empty database.
@@ -322,6 +360,9 @@ public sealed class DbParser
             }
         }
 
+        if (declared == DbKind.ObjectDatabase && ReadClassicObjectDatabase(stream, withFingerprints) is { } classic)
+            return classic;
+
         return new DbParseOutcome
         {
             Kind = DbKind.Unknown,
@@ -331,14 +372,85 @@ public sealed class DbParser
         };
     }
 
-    public void ReplaceIdAndSave(string filePath, DbIdType type, int oldId, int newId)
+    /// <summary>
+    /// An object database MikuMikuLibrary refused, read by layout instead (see
+    /// <see cref="ClassicObjectDatabase"/>). The IDs and fingerprints come out in the same form
+    /// the library's path gives, so the rest of the scan cannot tell which reader ran.
+    /// </summary>
+    private static DbParseOutcome? ReadClassicObjectDatabase(Stream stream, bool withFingerprints)
+    {
+        stream.Position = 0;
+        using var buffer = new MemoryStream();
+        stream.CopyTo(buffer);
+        var contents = ClassicObjectDatabase.TryRead(buffer.ToArray());
+        if (contents is null) return null;
+
+        var outcome = new DbParseOutcome { Kind = DbKind.ObjectDatabase };
+        foreach (var set in contents.Sets)
+            outcome.IdSets.ObjectSetIds.Add(unchecked((int)set.Id));
+        if (withFingerprints)
+        {
+            outcome.Fingerprints = new Dictionary<(DbIdType Type, int Id), EntryFingerprint>();
+            foreach (var set in contents.Sets)
+                outcome.Fingerprints[(DbIdType.ObjectSet, unchecked((int)set.Id))] = new EntryFingerprint(
+                    $"{set.Name}{set.FileName}{set.TextureFileName}{set.ArchiveFileName}",
+                    $"{set.Name}{set.ArchiveFileName}", set.ArchiveFileName);
+        }
+        return outcome;
+    }
+
+    /// <summary>
+    /// The sprite set IDs a mod's aet database points at. An aet set names its sprites by
+    /// sprite set ID, so moving a set the mod's own aet uses would leave that UI animation
+    /// drawing nothing. Only read at repair time: scanning deliberately skips aet files.
+    /// Throws when the file cannot be read; the caller treats that as "cannot tell".
+    /// </summary>
+    public HashSet<int> ReadAetSpriteSetRefs(string filePath)
+    {
+        if (_streamLoadMethod == null)
+            throw new InvalidOperationException("MikuMikuLibrary 没有可用的流式 Load 方法");
+        var aetType = _assembly.GetTypes().FirstOrDefault(t => t.Name == "AetDatabase")
+            ?? throw new InvalidOperationException("在 MikuMikuLibrary 中找不到 AetDatabase 类型");
+
+        object? db = null;
+        try
+        {
+            using var stream = File.OpenRead(filePath);
+            db = _streamLoadMethod.MakeGenericMethod(aetType).Invoke(null, new object[] { stream, true });
+
+            var refs = new HashSet<int>();
+            if (db?.GetType().GetProperty("AetSets")?.GetValue(db) is not System.Collections.IEnumerable sets)
+                return refs;
+            foreach (var set in sets)
+            {
+                if (set?.GetType().GetProperty("SpriteSetId")?.GetValue(set) is uint id)
+                    refs.Add(unchecked((int)id));
+            }
+            return refs;
+        }
+        finally
+        {
+            if (db is IDisposable disposable)
+                disposable.Dispose();
+        }
+    }
+
+    public void ReplaceIdAndSave(string filePath, DbIdType type, int oldId, int newId,
+                                Action<string>? aboutToWrite = null)
     {
         // Refuse when the file is not the kind this ID lives in. Saving a sprite
         // database through the texture writer silently discarded 83% of one mod's
         // data; this check alone would have stopped it.
         var declaredKind = KindFromFileName(filePath);
         var requiredKind = ResolveDbKind(type);
-        if (declaredKind != DbKind.Unknown && declaredKind != requiredKind)
+        // A file whose name says no database at all -- a model archive -- is not read as the one
+        // this ID lives in either. Let through, undoing a Texture ID change by its record loaded
+        // a model .farc as a texture database and failed inside the library with nothing but
+        // "Exception has been thrown by the target of an invocation".
+        if (declaredKind == DbKind.Unknown)
+            throw new InvalidOperationException(
+                $"{Path.GetFileName(filePath)} 不是 {requiredKind}，里面的 {type} ID 不能在这里改。");
+        if (declaredKind != requiredKind)
             throw new InvalidOperationException(
                 $"{Path.GetFileName(filePath)} is a {declaredKind}, so it cannot hold {type} IDs. Refusing to write.");
 
@@ -355,15 +467,32 @@ public sealed class DbParser
             DbKind.ObjectDatabase => "ObjectDatabase",
             DbKind.TextureDatabase => "TextureDatabase",
             DbKind.SpriteDatabase => "SpriteDatabase",
-            DbKind.AetDatabase => "AetDatabase",
-            _ => throw new InvalidOperationException("Unsupported type")
+            _ => throw new InvalidOperationException("不支持的类型")
         };
 
         if (_streamLoadMethod == null)
-            throw new InvalidOperationException("No MML stream Load method available for repair");
+            throw new InvalidOperationException("MikuMikuLibrary 没有可用于修复的流式 Load 方法");
+
+        // Both write paths below are past this point, so one call here covers them. Every check
+        // that can refuse the write has already run, so this is not a backup taken in vain.
+        aboutToWrite?.Invoke(filePath);
 
         // Snapshot for the post-write check below
         var idsBefore = IdsOf(Parse(filePath).IdSets, type).Count;
+
+        // An object database in the layout mods ship is patched where the numbers sit: only the
+        // set's ID and its objects' IDs change. A library save rewrites the whole file, and cannot
+        // load the ones holding a set past 16 bits at all.
+        if (requiredKind == DbKind.ObjectDatabase)
+        {
+            var original = File.ReadAllBytes(filePath);
+            if (ClassicObjectDatabase.TryRead(original) is not null)
+            {
+                File.WriteAllBytes(filePath, ClassicObjectDatabase.ReplaceSetId(original, unchecked((uint)oldId), unchecked((uint)newId)));
+                VerifyOrRollback(filePath, type, oldId, newId, idsBefore);
+                return;
+            }
+        }
 
         var targetType = _assembly.GetTypes().First(t => t.Name == target);
 
@@ -375,11 +504,11 @@ public sealed class DbParser
             dbObject = loadMethod.Invoke(null, new object[] { fs, false });
 
             if (dbObject is null)
-                throw new InvalidOperationException("Unable to load database file.");
+                throw new InvalidOperationException("无法载入数据库文件。");
 
             var changed = ReplaceIds(dbObject, type, oldId, newId);
             if (changed == 0)
-                throw new InvalidOperationException($"ID {oldId} not found for {type} in file.");
+                throw new InvalidOperationException($"文件中找不到 {type} 的 ID {oldId}。");
 
             SaveDb(dbObject, filePath);
         }
@@ -445,10 +574,8 @@ public sealed class DbParser
     private static DbKind ResolveDbKind(DbIdType type) => type switch
     {
         DbIdType.ObjectSet => DbKind.ObjectDatabase,
-        DbIdType.Object => DbKind.ObjectDatabase,
         DbIdType.Texture => DbKind.TextureDatabase,
         DbIdType.Sprite => DbKind.SpriteDatabase,
-        DbIdType.Aet => DbKind.AetDatabase,
         _ => DbKind.Unknown
     };
 
@@ -463,45 +590,133 @@ public sealed class DbParser
         if (n.Contains("obj_db")) return DbKind.ObjectDatabase;
         if (n.Contains("tex_db")) return DbKind.TextureDatabase;
         if (n.Contains("spr_db")) return DbKind.SpriteDatabase;
-        if (n.Contains("aet_db")) return DbKind.AetDatabase;
+        // aet databases are deliberately unrecognised: nothing repairs aet IDs, so an
+        // Unknown kind here means the候选 table is empty and MML never loads the file.
         return DbKind.Unknown;
     }
 
-    private static List<int> IdsOf(DbIdSets s, DbIdType type) => type switch
+    internal static List<int> IdsOf(DbIdSets s, DbIdType type) => type switch
     {
         DbIdType.ObjectSet => s.ObjectSetIds,
-        DbIdType.Object => s.ObjectIds,
         DbIdType.Texture => s.TextureIds,
         DbIdType.Sprite => s.SpriteIds,
-        DbIdType.Aet => s.AetIds,
+        DbIdType.SpriteImage => s.SpriteImageIds,
         _ => new List<int>()
     };
 
     private static int TotalIds(DbIdSets s) =>
-        s.ObjectSetIds.Count + s.ObjectIds.Count + s.TextureIds.Count +
-        s.SpriteIds.Count + s.AetIds.Count;
+        s.ObjectSetIds.Count + s.TextureIds.Count + s.SpriteIds.Count;
 
     private static void ExtractIds(object dbObject, DbKind kind, DbIdSets idSets)
     {
         switch (kind)
         {
             case DbKind.ObjectDatabase:
+                // Only the set IDs are globally unique. The objects inside a set are numbered
+                // per set and restart at 0, so collecting them would report a clash between
+                // every pair of mods that happen to ship a set at all.
                 FillIds(dbObject, new[] { "ObjectSets", "ObjectSetInfos" }, idSets.ObjectSetIds);
-                FillIds(dbObject, new[] { "Objects", "ObjectInfos" }, idSets.ObjectIds);
                 break;
             case DbKind.TextureDatabase:
                 FillIds(dbObject, new[] { "Textures", "TextureInfos" }, idSets.TextureIds);
                 break;
             case DbKind.SpriteDatabase:
-                // Only the set IDs are globally unique. The sprites and textures held
-                // inside a set are indexed per set and start at 0, so collecting them
-                // would report a clash for every mod that merely references a set.
                 FillIds(dbObject, new[] { "SpriteSets", "SpriteSetInfos" }, idSets.SpriteIds);
-                break;
-            case DbKind.AetDatabase:
-                FillIds(dbObject, new[] { "AetSets", "AetSetInfos" }, idSets.AetIds);
+                // The sprites inside each set are numbered game-wide too (see DbIdType.SpriteImage).
+                foreach (var set in Children(dbObject, "SpriteSets", "SpriteSetInfos"))
+                    FillIds(set, new[] { "Sprites", "SpriteInfos" }, idSets.SpriteImageIds);
                 break;
         }
+    }
+
+    /// <summary>
+    /// Hash every field of an entry except its Id, so a mod's entry can be compared against
+    /// the base game's for the same Id. A mod shipping a whole copy of a vanilla database
+    /// leaves thousands of entries untouched, and those must not be counted as claimants.
+    /// </summary>
+    private static void ExtractFingerprints(object dbObject, DbKind kind,
+        Dictionary<(DbIdType Type, int Id), EntryFingerprint> output)
+    {
+        // The identity fields are the ones that say which asset slot an entry occupies, so a
+        // mod keeping them while changing the rest is deliberately replacing that asset.
+        switch (kind)
+        {
+            case DbKind.ObjectDatabase:
+                FillFingerprints(dbObject, new[] { "ObjectSets", "ObjectSetInfos" }, DbIdType.ObjectSet,
+                    new[] { "Name", "FileName", "TextureFileName", "ArchiveFileName" },
+                    new[] { "Name", "ArchiveFileName" }, output, fileField: "ArchiveFileName");
+                break;
+            case DbKind.TextureDatabase:
+                // A texture has no file of its own: it sits inside the object set that samples it.
+                FillFingerprints(dbObject, new[] { "Textures", "TextureInfos" }, DbIdType.Texture,
+                    new[] { "Name" }, new[] { "Name" }, output);
+                break;
+            case DbKind.SpriteDatabase:
+                FillFingerprints(dbObject, new[] { "SpriteSets", "SpriteSetInfos" }, DbIdType.Sprite,
+                    new[] { "Name", "FileName" }, new[] { "Name", "FileName" }, output, fileField: "FileName");
+                foreach (var set in Children(dbObject, "SpriteSets", "SpriteSetInfos"))
+                {
+                    // A sprite is one picture inside its set's archive, so that archive stands for it.
+                    var archive = set.GetType().GetProperty("FileName")?.GetValue(set) as string ?? "";
+                    FillFingerprints(set, new[] { "Sprites", "SpriteInfos" }, DbIdType.SpriteImage,
+                        new[] { "Name" }, new[] { "Name" }, output, files: archive);
+                }
+                break;
+        }
+    }
+
+    /// <summary>The items of the first of the named collections the object has.</summary>
+    private static IEnumerable<object> Children(object owner, params string[] collectionNames)
+    {
+        var prop = collectionNames.Select(n => owner.GetType().GetProperty(n)).FirstOrDefault(p => p is not null);
+        if (prop?.GetValue(owner) is not System.Collections.IEnumerable items) yield break;
+        foreach (var item in items)
+            if (item is not null) yield return item;
+    }
+
+    private static void FillFingerprints(object dbObject, IEnumerable<string> collectionNames,
+        DbIdType type, string[] fieldNames, string[] identityFields,
+        Dictionary<(DbIdType Type, int Id), EntryFingerprint> output,
+        string? fileField = null, string? files = null)
+    {
+        var collProp = collectionNames.Select(name => dbObject.GetType().GetProperty(name)).FirstOrDefault(p => p is not null);
+        if (collProp is null) return;
+        if (collProp.GetValue(dbObject) is not System.Collections.IEnumerable items) return;
+
+        foreach (var item in items)
+        {
+            if (item is null) continue;
+            if (!TryReadItemId(item, out var id)) continue;
+
+            var itemType = item.GetType();
+            var full = JoinFields(item, itemType, fieldNames);
+            // For a texture the two field lists are the same, so the one string serves both
+            // and the base game's 48000 entries do not pay for a second copy of it.
+            var identity = ReferenceEquals(fieldNames, identityFields) || fieldNames.SequenceEqual(identityFields)
+                ? full
+                : JoinFields(item, itemType, identityFields);
+            var ownFiles = files ?? (fileField is null ? ""
+                : itemType.GetProperty(fileField)?.GetValue(item) as string ?? "");
+            output[(type, id)] = new EntryFingerprint(full, identity, ownFiles);
+        }
+    }
+
+    /// <summary>
+    /// The named fields joined by a character no file name contains, so that "ab" and "c"
+    /// cannot read the same as "a" and "bc".
+    /// </summary>
+    private static string JoinFields(object item, Type itemType, string[] fieldNames)
+    {
+        if (fieldNames.Length == 1)
+            return itemType.GetProperty(fieldNames[0])?.GetValue(item)?.ToString() ?? "";
+
+        var sb = new StringBuilder();
+        foreach (var field in fieldNames)
+        {
+            sb.Append(itemType.GetProperty(field)?.GetValue(item)?.ToString() ?? "");
+            sb.Append('');
+        }
+        return sb.ToString();
     }
 
     private static int ReplaceIds(object dbObject, DbIdType type, int oldId, int newId)
@@ -509,10 +724,8 @@ public sealed class DbParser
         return type switch
         {
             DbIdType.ObjectSet => ReplaceIdsInCollection(dbObject, new[] { "ObjectSets", "ObjectSetInfos" }, oldId, newId),
-            DbIdType.Object => ReplaceIdsInCollection(dbObject, new[] { "Objects", "ObjectInfos" }, oldId, newId),
             DbIdType.Texture => ReplaceIdsInCollection(dbObject, new[] { "Textures", "TextureInfos" }, oldId, newId),
             DbIdType.Sprite => ReplaceIdsInCollection(dbObject, new[] { "SpriteSets", "SpriteSetInfos" }, oldId, newId),
-            DbIdType.Aet => ReplaceIdsInCollection(dbObject, new[] { "AetSets", "AetSetInfos" }, oldId, newId),
             _ => 0
         };
     }
@@ -528,17 +741,43 @@ public sealed class DbParser
         foreach (var item in items)
         {
             if (item is null) continue;
-            var idProp = item.GetType().GetProperty("Id") ?? item.GetType().GetProperty("ID");
-            if (idProp is null) continue;
-            var idValue = idProp.GetValue(item);
-            if (idValue is null) continue;
-            if (idValue is int id)
-                output.Add(id);
-            else if (idValue is IConvertible)
-                output.Add(Convert.ToInt32(idValue));
-            else if (int.TryParse(idValue.ToString(), out var parsedId))
-                output.Add(parsedId);
+            if (TryReadItemId(item, out var id)) output.Add(id);
         }
+    }
+
+    private static PropertyInfo? IdProperty(Type itemType) =>
+        itemType.GetProperty("Id") ?? itemType.GetProperty("ID");
+
+    /// <summary>
+    /// Read one entry's ID using the file's bit pattern rather than a checked conversion.
+    /// Convert.ToInt32 threw on anything past int.MaxValue, and one throw cost the whole file:
+    /// 52 sprite databases were dropped that way, taking their IDs out of conflict detection.
+    /// </summary>
+    private static bool TryReadItemId(object item, out int id)
+    {
+        id = 0;
+        var idProp = IdProperty(item.GetType());
+        if (idProp is null) return false;
+        if (IdAsInt(idProp.GetValue(item)) is not { } parsed) return false;
+        id = parsed;
+        return true;
+    }
+
+    /// <summary>An ID as this code carries it: the file's bits, not a checked conversion.</summary>
+    private static int? IdAsInt(object? raw) => raw switch
+    {
+        int i => i,
+        uint u => unchecked((int)u),
+        long l => unchecked((int)l),
+        ulong u => unchecked((int)u),
+        IConvertible c => TryConvertible(c),
+        _ => int.TryParse(raw?.ToString(), out var parsed) ? parsed : null
+    };
+
+    private static int? TryConvertible(IConvertible value)
+    {
+        try { return unchecked((int)Convert.ToInt64(value)); }
+        catch (OverflowException) { return null; }
     }
 
     private static int ReplaceIdsInCollection(object dbObject, IEnumerable<string> collectionNames, int oldId, int newId)
@@ -552,13 +791,17 @@ public sealed class DbParser
         foreach (var item in items)
         {
             if (item is null) continue;
-            var idProp = item.GetType().GetProperty("Id") ?? item.GetType().GetProperty("ID");
+            var idProp = IdProperty(item.GetType());
             if (idProp?.CanWrite != true) continue;
-            var currentRaw = idProp.GetValue(item);
-            if (!int.TryParse(currentRaw?.ToString(), out var currentId)) continue;
-            if (currentId != oldId) continue;
+            // The same bit pattern the reader uses, for the same reason: these IDs are uint
+            // in the file and int in here, so a set at 3362959152 reads as -932008144. Parsing
+            // the text "3362959152" into an int fails, and every sprite set past int.MaxValue
+            // was unmovable for it -- a mod's SPR_CMNITM_THMB entry came back as "not found".
+            if (IdAsInt(idProp.GetValue(item)) is not { } currentId || currentId != oldId) continue;
 
-            object converted = idProp.PropertyType == typeof(int) ? newId : Convert.ChangeType(newId, idProp.PropertyType);
+            object converted = idProp.PropertyType == typeof(int) ? newId
+                : idProp.PropertyType == typeof(uint) ? unchecked((uint)newId)
+                : Convert.ChangeType(newId, idProp.PropertyType);
             idProp.SetValue(item, converted);
             count++;
         }
@@ -580,6 +823,6 @@ public sealed class DbParser
             return;
         }
 
-        throw new InvalidOperationException("No supported save API found on MikuMikuLibrary.");
+        throw new InvalidOperationException("MikuMikuLibrary 没有可用的保存接口。");
     }
 }

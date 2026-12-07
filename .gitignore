@@ -6,16 +6,9 @@ obj/
 *.sln.docstates
 .vs/
 
-## Claude Code
-.claude/
-*.jsonl
-
-## Publish artifacts
+## Publish and release packages
 publish-latest/
-
-## Skills / agent tooling
-.agents/
-skills-lock.json
-
-## Release packages
 *.zip
+
+## Runtime logs
+startup.log

@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace DivaScanner.WinForms;
@@ -31,20 +31,18 @@ public static class InventoryStore
 
     public static void Save(string path, InventoryFile file)
     {
-        file.GeneratedAtUtc = DateTime.UtcNow;
+        lock (s_saveLock)
+        {
+            file.GeneratedAtUtc = DateTime.UtcNow;
 
-        // Write to a temp file and swap it in, so an interrupted save cannot
-        // leave a truncated inventory behind
-        var temp = path + ".tmp";
-        using (var fs = File.Create(temp))
-            JsonSerializer.Serialize(fs, file, s_jsonOptions);
+            // Write to a temp file and swap it in, so an interrupted save cannot
+            // leave a truncated inventory behind
+            var temp = path + ".tmp";
+            using (var fs = File.Create(temp))
+                JsonSerializer.Serialize(fs, file, s_jsonOptions);
 
-        File.Move(temp, path, overwrite: true);
-    }
-
-    public static void ToggleIgnoreConflict(string path, string conflictKey, bool ignored)
-    {
-        ToggleIgnoreConflicts(path, new[] { conflictKey }, ignored);
+            File.Move(temp, path, overwrite: true);
+        }
     }
 
     /// <summary>
@@ -63,26 +61,82 @@ public static class InventoryStore
         }
     }
 
-    // Background saves can overlap; serialise them so the file is never half-written
-    private static readonly object s_saveLock = new();
+    /// <summary>
+    /// Write the protected set back without disturbing the rest of the inventory, which a
+    /// scan may have rewritten since this one was loaded.
+    /// </summary>
+    public static void SaveProtectedMods(string path, HashSet<string> protectedMods)
+    {
+        lock (s_saveLock)
+        {
+            var inventory = TryLoad(path);
+            if (inventory == null) return;
+
+            inventory.ProtectedMods = protectedMods;
+            Save(path, inventory);
+        }
+    }
 
     /// <summary>
-    /// Apply many ignore changes with a single load and save, instead of
-    /// re-reading and re-writing the whole inventory once per key.
+    /// Write back what the user settled about pairs of mods, leaving the rest of the inventory as
+    /// a scan may have just rewritten it.
     /// </summary>
-    public static void ToggleIgnoreConflicts(string path, IEnumerable<string> conflictKeys, bool ignored)
+    public static void SaveRelationDecisions(string path, Dictionary<string, string> decisions)
     {
-        var inventory = TryLoad(path);
-        if (inventory == null) return;
-
-        foreach (var key in conflictKeys)
+        lock (s_saveLock)
         {
-            if (ignored)
-                inventory.IgnoredConflicts.Add(key);
-            else
-                inventory.IgnoredConflicts.Remove(key);
-        }
+            var inventory = TryLoad(path);
+            if (inventory == null) return;
 
-        Save(path, inventory);
+            inventory.ModRelationDecisions = decisions;
+            Save(path, inventory);
+        }
     }
+
+    /// <summary>
+    /// Take out every decision that names <paramref name="mod"/>, reading and writing the file
+    /// rather than a copy held in memory. Returns the keys that were taken out.
+    ///
+    /// Restoring a mod is what taking a decision back means, so the record has to go with the
+    /// files. Done against an in-memory copy it only worked when that copy happened to hold the
+    /// decision; when it did not, the pair stayed settled on disk and the review window never
+    /// offered it again. The file is the one place the decision lives, so it is the one place
+    /// this reads.
+    /// </summary>
+    public static List<string> ForgetRelationDecisionsAbout(string path, string mod)
+    {
+        lock (s_saveLock)
+        {
+            var inventory = TryLoad(path);
+            if (inventory == null) return new List<string>();
+
+            var gone = inventory.ModRelationDecisions.Keys
+                .Where(key => ModRelation.KeyNames(key, mod))
+                .ToList();
+            if (gone.Count == 0) return gone;
+
+            foreach (var key in gone) inventory.ModRelationDecisions.Remove(key);
+            Save(path, inventory);
+            return gone;
+        }
+    }
+
+    /// <summary>
+    /// Write back where each mod this tool switched off used to sit in the load order, leaving the
+    /// rest of the inventory as a scan may have just rewritten it.
+    /// </summary>
+    public static void SaveDisabledByTool(string path, Dictionary<string, int> places)
+    {
+        lock (s_saveLock)
+        {
+            var inventory = TryLoad(path);
+            if (inventory == null) return;
+
+            inventory.DisabledByToolAt = places;
+            Save(path, inventory);
+        }
+    }
+
+    // Background saves and scan writes can overlap; serialise every write through Save.
+    private static readonly object s_saveLock = new();
 }

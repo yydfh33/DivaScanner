@@ -1,12 +1,27 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.2.0-beta</Version>
+    <Version>0.3.0</Version>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- tests\ is its own project; without this the app would compile the tests as well. -->
+    <Compile Remove="tests\**" />
+    <None Remove="tests\**" />
+    <!-- tools\ contains separate tool projects; without this the app would compile them too. -->
+    <Compile Remove="tools\**" />
+    <None Remove="tools\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The three sounds Chime plays when a scan, a repair or a restore finishes. Embedded rather
+         than copied beside the executable, so moving the executable cannot leave them behind. -->
+    <EmbeddedResource Include="sounds\*.wav" />
+  </ItemGroup>
 
   <ItemGroup>
     <Reference Include="MikuMikuLibrary">
